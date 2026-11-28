@@ -11,7 +11,8 @@ LOCK TABLE "ExternalSignalBrokerSendResolution", "ExternalSignalBrokerSendPermis
   IN SHARE ROW EXCLUSIVE MODE;
 
 ALTER TABLE "ExternalSignalBrokerSendResolution"
-  ADD COLUMN "preResolutionFenceVersion" BIGINT NOT NULL;
+  ADD COLUMN "preResolutionFenceVersion" BIGINT NOT NULL,
+  ADD COLUMN "resolutionTransactionId" xid8 NOT NULL;
 
 ALTER TABLE "EntryExposureClaimEvent"
   ADD COLUMN "externalSignalBrokerProtocol" TEXT,
@@ -177,6 +178,9 @@ DECLARE
 BEGIN
   IF NEW.outcome <> 'CONSUMED' THEN RAISE EXCEPTION 'TRADINGVIEW_WITHDRAWAL_DISABLED_C3C1B1'; END IF;
   IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'TRADINGVIEW_CONSUMPTION_REQUIRES_READ_COMMITTED'; END IF;
+  IF NEW."resolutionTransactionId" IS NOT NULL THEN
+    RAISE EXCEPTION 'TRADINGVIEW_C3C_RESOLUTION_TRANSACTION_ID_DATABASE_STAMPED';
+  END IF;
   IF NEW."resolvedAt" IS NOT NULL OR NEW."preResolutionFenceVersion" IS NOT NULL THEN
     RAISE EXCEPTION 'resolvedAt and preResolutionFenceVersion are database-stamped and cannot be supplied';
   END IF;
@@ -217,19 +221,19 @@ BEGIN
     RAISE EXCEPTION 'TRADINGVIEW_C3C_DEADLINE_INSUFFICIENT';
   END IF;
   NEW."preResolutionFenceVersion" := required_start;
+  -- PostgreSQL returns the same full top-level XID from every successful subtransaction.
+  NEW."resolutionTransactionId" := pg_current_xact_id();
   NEW."resolvedAt" := clock_timestamp();
   RETURN NEW;
 END $$;
 
 -- The commit check is relational and bidirectional. It also owns the exact permission-anchored +2
--- postcondition. The fence trigger is transaction-scoped: it participates only while the matching immutable
--- CONSUMED resolution was inserted by the current top-level transaction. This catches fenced mutations before
--- or after either A insert without imposing A's delta on later lifecycle transactions.
+-- postcondition. The fence trigger checks mutations in the transaction that inserted the immutable
+-- CONSUMED resolution, even when its constraints have already been evaluated early.
 CREATE FUNCTION external_signal_c3c_consumed_graph_check() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE intent_id integer; r "ExternalSignalBrokerSendResolution"%ROWTYPE;
   p "ExternalSignalBrokerSendPermission"%ROWTYPE; e "EntryExposureClaimEvent"%ROWTYPE; fence_v bigint;
-  resolution_is_current_xact boolean;
 BEGIN
   IF TG_TABLE_NAME = 'ExternalSignalBrokerSendResolution' THEN intent_id := (to_jsonb(NEW)->>'orderIntentId')::integer;
   ELSIF TG_TABLE_NAME = 'EntryExposureClaimEvent' THEN intent_id := (to_jsonb(NEW)->>'externalSignalOrderIntentId')::integer;
@@ -242,9 +246,10 @@ BEGIN
     END IF;
     RETURN NULL;
   END IF;
-  SELECT xmin::text = (pg_current_xact_id()::text::bigint % 4294967296)::text
-    INTO resolution_is_current_xact FROM "ExternalSignalBrokerSendResolution" WHERE id=r.id;
-  IF TG_TABLE_NAME = 'ExternalSignalDispatchFence' AND NOT resolution_is_current_xact THEN RETURN NULL; END IF;
+  IF TG_TABLE_NAME = 'ExternalSignalDispatchFence' THEN
+    IF r."resolutionTransactionId" IS NULL THEN RAISE EXCEPTION 'TRADINGVIEW_C3C_XID_OWNERSHIP_INDETERMINATE'; END IF;
+    IF r."resolutionTransactionId" <> pg_current_xact_id() THEN RETURN NULL; END IF;
+  END IF;
   SELECT * INTO p FROM "ExternalSignalBrokerSendPermission" WHERE id=r."permissionId";
   SELECT * INTO e FROM "EntryExposureClaimEvent" WHERE "externalSignalBrokerSendResolutionId"=r.id;
   SELECT version INTO fence_v FROM "ExternalSignalDispatchFence" WHERE "orderIntentId"=intent_id;

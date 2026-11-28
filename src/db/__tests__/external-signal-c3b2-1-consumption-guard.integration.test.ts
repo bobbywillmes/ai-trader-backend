@@ -561,12 +561,107 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       }
     }, 240_000);
 
+    type SubtransactionVariant = 'released-savepoint' | 'active-savepoint' | 'nested-savepoints' | 'plpgsql-exception-block';
+    const subtransactionA = async (g: Ready, order: 'resolution-first' | 'marker-first', variant: SubtransactionVariant,
+      mutate: 'diagnostic' | 'intent' | 'claim' | 'diagnostic-and-intent' | null, leaveConstraintsImmediate = false) => {
+      const client = await connect();
+      await client.query('BEGIN');
+      try {
+        const permission = (await client.query(`SELECT * FROM "ExternalSignalBrokerSendPermission" WHERE "orderIntentId"=$1`, [g.intentId])).rows[0];
+        const resolutionId = await nextResolutionId(client);
+        const resolutionParams = [resolutionId, g.intentId, permission.id, permission.tradingViewDispatchConsumptionId, permission.marketPolicyDispatchConsumptionId];
+        const resolution = () => client.query(consumedSql, resolutionParams);
+        const marker = () => client.query(markerSql, [g.claimId, JSON.stringify({ protocol: 'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1' }), resolutionId, permission.id, g.intentId, paperId, g.clientOrderId]);
+        const resolutionInSubtransaction = async () => {
+          if (variant === 'plpgsql-exception-block') {
+            await client.query(`DO $c3c$ BEGIN BEGIN
+              INSERT INTO "ExternalSignalBrokerSendResolution"
+                (id,"orderIntentId","permissionId","tradingViewDispatchConsumptionId","marketPolicyDispatchConsumptionId",outcome,"evidenceJson")
+              VALUES (${resolutionParams[0]},${resolutionParams[1]},${resolutionParams[2]},${resolutionParams[3]},${resolutionParams[4]},'CONSUMED','{}');
+            EXCEPTION WHEN OTHERS THEN RAISE; END; END $c3c$`);
+            return;
+          }
+          await client.query('SAVEPOINT c3c_outer');
+          if (variant === 'nested-savepoints') {
+            await client.query('SAVEPOINT c3c_inner');
+            await resolution();
+            await client.query('ROLLBACK TO SAVEPOINT c3c_inner');
+          }
+          await resolution();
+          if (variant === 'nested-savepoints') await client.query('RELEASE SAVEPOINT c3c_inner');
+          if (variant !== 'active-savepoint') await client.query('RELEASE SAVEPOINT c3c_outer');
+        };
+        if (order === 'marker-first') await marker();
+        await resolutionInSubtransaction();
+        if (order === 'resolution-first') await marker();
+        await client.query('SET CONSTRAINTS ALL IMMEDIATE');
+        if (!leaveConstraintsImmediate) await client.query('SET CONSTRAINTS ALL DEFERRED');
+        if (mutate === 'diagnostic' || mutate === 'diagnostic-and-intent') {
+          await client.query(`INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson") VALUES ($1,'C3C_SUBXACT_DIAGNOSTIC','{}')`, [g.claimId]);
+        }
+        if (mutate === 'intent' || mutate === 'diagnostic-and-intent') await client.query(`UPDATE "OrderIntent" SET "updatedAt"="updatedAt" WHERE id=$1`, [g.intentId]);
+        if (mutate === 'claim') await client.query(`UPDATE "EntryExposureClaim" SET "lastDiagnosedAt"="lastDiagnosedAt" WHERE id=$1`, [g.claimId]);
+        await client.query('COMMIT');
+        if (mutate === null) {
+          const committedFence = await fenceNow(g.intentId);
+          expect(committedFence).toBe(Number(permission.prePermissionFenceVersion) + 3);
+          await client.query('UPDATE "OrderIntent" SET "updatedAt"="updatedAt" WHERE id=$1', [g.intentId]);
+          expect(await fenceNow(g.intentId)).toBe(committedFence + 1);
+        }
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally { await client.end().catch(() => undefined); }
+    };
+
+    it.each([
+      'released-savepoint', 'active-savepoint', 'nested-savepoints', 'plpgsql-exception-block',
+    ] as const)('rejects the Hermes %s subtransaction bypass at V+4 for both insertion orders', async variant => {
+      for (const order of ['resolution-first', 'marker-first'] as const) {
+        const g = await ready(`c3c-subxact-${variant}-${order}`, { decision: false });
+        await svc.worker.finalizeTradingViewDispatch(g.intentId);
+        await insertSendPermission(g.intentId, await fenceNow(g.intentId));
+        const before = await fenceNow(g.intentId);
+        await expect(subtransactionA(g, order, variant, 'diagnostic')).rejects.toThrow(/advance exactly twice/);
+        expect(await fenceNow(g.intentId)).toBe(before);
+        expect((await db.query(`SELECT (SELECT count(*)::int FROM "ExternalSignalBrokerSendResolution" WHERE "orderIntentId"=$1) r,
+          (SELECT count(*)::int FROM "EntryExposureClaimEvent" WHERE "externalSignalOrderIntentId"=$1 OR ("claimId"=$2 AND "eventType"='C3C_SUBXACT_DIAGNOSTIC')) e`, [g.intentId, g.claimId])).rows[0]).toEqual({ r: 0, e: 0 });
+      }
+    }, 300_000);
+
+    it.each(['intent', 'claim', 'diagnostic-and-intent'] as const)('rejects subtransaction A with extra %s fence movement at V+4 or V+5', async mutation => {
+      const g = await ready(`c3c-subxact-mutation-${mutation}`, { decision: false });
+      await svc.worker.finalizeTradingViewDispatch(g.intentId);
+      await insertSendPermission(g.intentId, await fenceNow(g.intentId));
+      const before = await fenceNow(g.intentId);
+      await expect(subtransactionA(g, 'resolution-first', 'released-savepoint', mutation, mutation === 'intent')).rejects.toThrow(/advance exactly twice/);
+      expect(await fenceNow(g.intentId)).toBe(before);
+    }, 180_000);
+
+    it.each([
+      ['resolution-first', 'nested-savepoints'],
+      ['marker-first', 'active-savepoint'],
+      ['resolution-first', 'plpgsql-exception-block'],
+    ] as const)('allows valid %s A with %s at V+3 and a later independent fence advance', async (order, variant) => {
+      const g = await ready(`c3c-subxact-positive-${order}`, { decision: false });
+      await svc.worker.finalizeTradingViewDispatch(g.intentId);
+      await insertSendPermission(g.intentId, await fenceNow(g.intentId));
+      const before = await fenceNow(g.intentId);
+      await subtransactionA(g, order, variant, null);
+      expect(await fenceNow(g.intentId)).toBe(before + 3);
+    }, 180_000);
+
     it('refuses either half alone, forged JSON protocol, withdrawal, and an unexpected extra fence mutation', async () => {
       const g = await ready('c3c-a-refusal', { decision: false });
       await svc.worker.finalizeTradingViewDispatch(g.intentId);
       const permission = (await insertSendPermission(g.intentId, await fenceNow(g.intentId))).rows[0];
       const before = await fenceNow(g.intentId);
       const resolutionId = await nextResolutionId(db);
+      await expect(db.query(`INSERT INTO "ExternalSignalBrokerSendResolution"
+        ("orderIntentId","permissionId","tradingViewDispatchConsumptionId","marketPolicyDispatchConsumptionId",outcome,"evidenceJson","resolutionTransactionId")
+        VALUES ($1,$2,$3,$4,'CONSUMED','{}','3'::xid8)`,
+        [g.intentId, permission.id, permission.tradingViewDispatchConsumptionId, permission.marketPolicyDispatchConsumptionId],
+      )).rejects.toThrow(/RESOLUTION_TRANSACTION_ID_DATABASE_STAMPED/);
       await expect(db.query(consumedSql, [resolutionId, g.intentId, permission.id, permission.tradingViewDispatchConsumptionId, permission.marketPolicyDispatchConsumptionId])).rejects.toThrow(/INCOMPLETE_CONSUMED_GRAPH/);
       await expect(db.query(markerSql, [g.claimId, JSON.stringify({ protocol: 'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1' }), resolutionId + 1, permission.id, g.intentId, paperId, g.clientOrderId])).rejects.toThrow(/REQUIRES_CONSUMED_RESOLUTION|foreign key/i);
       await expect(db.query(`INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson") VALUES ($1,'ADAPTER_INVOCATION_STARTED',$2)`, [g.claimId, JSON.stringify({ protocol: 'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1' })])).rejects.toThrow(/FORGED_JSON_PROTOCOL/);

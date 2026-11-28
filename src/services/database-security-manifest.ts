@@ -350,7 +350,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "5c9f49c318a8ed9d816894cd3d1095d2f72b08cccca93d53b068204fec6a0cd8"
+      "bodySha256": "232ed6dd5e5b8a0af651f50a68e7ca621a403977aa00c09e6e382c366fca11eb"
     },
     "external_signal_broker_worker_claim_guard()": {
       "language": "plpgsql",
@@ -404,7 +404,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "a52297b3f8e2e7adc7045a3dfaaa4c89ca3020f28277bfb924c0bd2c56f8a57e"
+      "bodySha256": "7172a99cda4a6a5d8e0ace01cb37785f6b449bd8e934337f4850c9449ab75ed8"
     },
     "external_signal_c3c_f_minimum_remaining()": {
       "language": "sql",

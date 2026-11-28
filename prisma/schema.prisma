@@ -1896,6 +1896,7 @@ model ExternalSignalBrokerSendResolution {
   resolvedAt                        DateTime                                  @db.Timestamptz(6)
   evidenceJson                      Json
   preResolutionFenceVersion         BigInt
+  resolutionTransactionId           Unsupported("xid8")
 
   orderIntent                     OrderIntent                             @relation(fields: [orderIntentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   permission                      ExternalSignalBrokerSendPermission?     @relation(fields: [permissionId], references: [id], onDelete: Restrict, onUpdate: Restrict)

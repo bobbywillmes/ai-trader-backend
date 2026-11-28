@@ -670,9 +670,11 @@ The resolution does not advance it. The existing marker trigger chain
 advances the fence twice: once through the claim tuple evidence fence and once through the claim
 event dispatch fence, ending at exactly `V + 3`. Deferred checks require the final version to equal
 the anchored start plus two. A fence constraint trigger prevents an early
-`SET CONSTRAINTS ... IMMEDIATE` from admitting a subsequent extra mutation, but only when the
-matching CONSUMED resolution was inserted by the current transaction; it is inert for all later
-lifecycle transactions. No resolution fence trigger exists; P retains its independent `+1` contract.
+`SET CONSTRAINTS ... IMMEDIATE` from admitting a subsequent extra mutation in A. The resolution
+insert guard stamps the immutable `resolutionTransactionId` with PostgreSQL's full top-level
+transaction ID (`xid8`). The ID is shared by successful savepoints and PL/pgSQL exception blocks.
+The fence constraint uses this stamp to scope A's exact delta to its own transaction.
+P retains its independent `+1` contract.
 
 `WITHDRAWN_NEVER_SENT` remains refused pending C3C.1B.2. A committed `CONSUMED`/marker pair is
 possible-delivery evidence: it is never withdrawal proof, never authorizes a retry POST, and is not
