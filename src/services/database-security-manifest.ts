@@ -7,8 +7,8 @@ export type ManifestFunction = { language: string; volatility: string; kind: str
 export type ManifestTrigger = { function: string; enabled: string; timing: string; events: string; scope: string; when: string; columns: string; arguments: string; deferrable: boolean; initiallyDeferred: boolean; transitionTables: string };
 
 export const SECURITY_MANIFEST: { version: string; migration: string; functions: Record<string, ManifestFunction>; triggers: Record<string, ManifestTrigger> } = {
-  "version": "20261116120000_tradingview_atomic_send_consumption_foundation",
-  "migration": "20261116120000_tradingview_atomic_send_consumption_foundation",
+  "version": "20261127120000_tradingview_atomic_never_sent_withdrawal",
+  "migration": "20261127120000_tradingview_atomic_never_sent_withdrawal",
   "functions": {
     "assert_strategy_market_policy_prepared()": {
       "language": "plpgsql",
@@ -350,7 +350,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "232ed6dd5e5b8a0af651f50a68e7ca621a403977aa00c09e6e382c366fca11eb"
+      "bodySha256": "0302e130c9b6d29a9c1e6d477c0f73066523fa393503645ef450036806045ae9"
     },
     "external_signal_broker_worker_claim_guard()": {
       "language": "plpgsql",
@@ -377,7 +377,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "70f1cf0a2dc418cf2934bea88082d325f6fe8c72dae1e3a9aa67389d30cee3d2"
+      "bodySha256": "b1a3a489ab9bab10e309847f9a4d5b69ecf171f128928691ad62d87422ebc1c7"
     },
     "external_signal_c3c_a_minimum_remaining()": {
       "language": "sql",
@@ -629,7 +629,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "ed897300a3bb404e54cf1cdf5caae94e337af7b15dd13a6fe300345fcbdcb5fc"
+      "bodySha256": "a18d38e3fb547b9878d025253369750573f2edd51397458ca29600c2a9da614c"
     },
     "external_signal_exposure_claim_delete_guard()": {
       "language": "plpgsql",
@@ -692,7 +692,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "e73acf907dae6268db25b1aa3893bf4dd421e4d20ba0a1abf100a336bf90b1e0"
+      "bodySha256": "6693249d5eb0fd23bf3a1df9dbe942038384f11ccbd49ccba0b306cd8778f86a"
     },
     "external_signal_order_intent_obligation_required()": {
       "language": "plpgsql",
@@ -783,6 +783,51 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "strict": false,
       "result": "void",
       "bodySha256": "93116848869922317f769ad47cc61fe172e09f68d04f6a1fde17e3cd48b08e2e"
+    },
+    "external_signal_validate_never_sent_withdrawal(r \"ExternalSignalBrokerSendResolution\")": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "\"ExternalSignalBrokerSendResolution\"",
+      "bodySha256": "bcfd0d0e1f42b51f986cf3f245f2e7400d1234e19e21ac7c41fe7f388bbde86b"
+    },
+    "external_signal_withdrawal_complete()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "bodySha256": "d7513296e33bde9d9a1b53165fef01249d7b7885a144ea5716a33bf0c53cfd03"
+    },
+    "external_signal_withdrawal_opportunity_guard()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "bodySha256": "413bea7f2664710e596b6f76d7d044dcf7005275593d80277b140b1c5354956b"
+    },
+    "external_signal_withdrawal_phase(p_intent integer, p_delta bigint)": {
+      "language": "sql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "integer",
+      "bodySha256": "0a63361c9a7644cacabefad7e4625420d74f6bc8e62c5948d989fa53e8fc81cb"
+    },
+    "external_signal_withdrawal_release_audit()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "bodySha256": "e9b3860983e0e8e747744ea6c5dfd1f42691943d7164ae2ec0fa15a97c992cfd"
     },
     "freeze_live_entry_acceptance_executed_preview()": {
       "language": "plpgsql",
@@ -1674,6 +1719,19 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "initiallyDeferred": false,
       "transitionTables": "/"
     },
+    "EntryExposureClaimEvent/EntryExposureClaimEvent_zz_c3c_withdrawal_release_audit": {
+      "function": "external_signal_withdrawal_release_audit()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT",
+      "scope": "ROW",
+      "when": "((new.\"eventType\" = 'RELEASED_NO_BROKER_EXPOSURE'::text))",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
     "ExternalSignalBrokerDispatchActivation/ExternalSignalBrokerDispatchActivation_apply": {
       "function": "external_signal_broker_dispatch_activation_apply()",
       "enabled": "O",
@@ -1856,6 +1914,19 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "initiallyDeferred": true,
       "transitionTables": "/"
     },
+    "ExternalSignalBrokerSendResolution/ExternalSignalBrokerSendResolution_c3c_withdrawal_complete": {
+      "function": "external_signal_withdrawal_complete()",
+      "enabled": "O",
+      "timing": "AFTER",
+      "events": "INSERT",
+      "scope": "ROW",
+      "when": "((new.outcome = 'WITHDRAWN_NEVER_SENT'::\"ExternalSignalBrokerSendResolutionOutcome\"))",
+      "columns": "",
+      "arguments": "",
+      "deferrable": true,
+      "initiallyDeferred": true,
+      "transitionTables": "/"
+    },
     "ExternalSignalBrokerSendResolution/ExternalSignalBrokerSendResolution_immutable": {
       "function": "external_signal_broker_send_evidence_immutable()",
       "enabled": "O",
@@ -1949,6 +2020,19 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
     },
     "ExternalSignalDispatchFence/ExternalSignalDispatchFence_c3c_exact_delta": {
       "function": "external_signal_c3c_consumed_graph_check()",
+      "enabled": "O",
+      "timing": "AFTER",
+      "events": "UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": true,
+      "initiallyDeferred": true,
+      "transitionTables": "/"
+    },
+    "ExternalSignalDispatchFence/ExternalSignalDispatchFence_c3c_withdrawal_exact_delta": {
+      "function": "external_signal_withdrawal_complete()",
       "enabled": "O",
       "timing": "AFTER",
       "events": "UPDATE",
@@ -2786,6 +2870,19 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "events": "UPDATE",
       "scope": "ROW",
       "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "OrderIntentBrokerOpportunityEvent/OrderIntentBrokerOpportunityEvent_c3c_withdrawal_guard": {
+      "function": "external_signal_withdrawal_opportunity_guard()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT",
+      "scope": "ROW",
+      "when": "((new.\"eventType\" <> ALL (ARRAY['OPPORTUNITY_CAPTURED'::\"OrderIntentBrokerOpportunityEventType\", 'DEFERRED'::\"OrderIntentBrokerOpportunityEventType\", 'MISSING_OBSERVATION'::\"OrderIntentBrokerOpportunityEventType\"])))",
       "columns": "",
       "arguments": "",
       "deferrable": false,

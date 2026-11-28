@@ -397,6 +397,291 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       ]);
     });
 
+
+    describe('C3C.1B.2A atomic never-sent withdrawal', () => {
+      const reason = 'TRADINGVIEW_C3C_WITHDRAWAL';
+      const setup = async (label: string, permissioned = false) => {
+        const g = await ready(`withdrawal-${label}`, { decision: false });
+        await svc.worker.finalizeTradingViewDispatch(g.intentId);
+        if (permissioned) await insertSendPermission(g.intentId, await fenceNow(g.intentId));
+        return g;
+      };
+      const revoke = (g: Ready) => svc.authority.revokeExternalSignalEntryExecutionAuthorization(
+        paperId, g.target.assignmentId, g.target.authorizationId, 'withdrawal fixture', ownerId);
+      const resolveWithdrawal = (c: Client, g: Ready) => c.query(`
+        INSERT INTO public."ExternalSignalBrokerSendResolution"
+          ("orderIntentId","permissionId","tradingViewDispatchConsumptionId","marketPolicyDispatchConsumptionId",outcome,"evidenceJson")
+        SELECT tv."orderIntentId",p.id,tv.id,tv."marketPolicyDispatchConsumptionId",'WITHDRAWN_NEVER_SENT','{"reason":"caller cannot classify"}'
+        FROM "ExternalSignalBrokerDispatchConsumption" tv LEFT JOIN "ExternalSignalBrokerSendPermission" p
+          ON p."orderIntentId"=tv."orderIntentId" WHERE tv."orderIntentId"=$1 RETURNING *`, [g.intentId]);
+      const append = (c: Client, g: Ready, event: string) => c.query(`
+        INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson")
+          VALUES ($1,$2,jsonb_build_object('producer',$3::text))`, [g.claimId,event,reason]);
+      const diagnostic = (c: Client, g: Ready) => c.query(`
+        INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson") VALUES ($1,'WITHDRAWAL_TEST_DIAGNOSTIC','{}')`, [g.claimId]);
+      const localFence = async (c: Client, g: Ready) =>
+        Number((await c.query(`SELECT version FROM "ExternalSignalDispatchFence" WHERE "orderIntentId"=$1`, [g.intentId])).rows[0].version);
+      const withdraw = async (c: Client, g: Ready, stopAt = 5, extra = false) => {
+        await c.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+        try {
+          const r = (await resolveWithdrawal(c,g)).rows[0];
+          const start = Number(r.preResolutionFenceVersion);
+          expect(await localFence(c,g)).toBe(start);
+          expect((await c.query('SELECT pg_current_xact_id()::text AS xid')).rows[0].xid).toBe(r.resolutionTransactionId);
+          if (stopAt >= 2) {
+            await append(c,g,'NOT_SENT_EVIDENCE_RECORDED');
+            expect(await localFence(c,g)).toBe(start + 2);
+          }
+          if (stopAt >= 3) {
+            await c.query(`UPDATE "OrderIntent" SET status='blocked',"blockReason"=$2 WHERE id=$1`, [g.intentId,reason]);
+            expect(await localFence(c,g)).toBe(start + 3);
+          }
+          if (stopAt >= 4) {
+            await c.query(`UPDATE "EntryExposureClaim" SET status='RELEASED',"releasedAt"=clock_timestamp() AT TIME ZONE 'UTC',"releaseReason"=$2 WHERE id=$1`, [g.claimId,reason]);
+            expect(await localFence(c,g)).toBe(start + 4);
+          }
+          if (stopAt >= 5) {
+            await append(c,g,'RELEASED_NO_BROKER_EXPOSURE');
+            expect(await localFence(c,g)).toBe(start + 5);
+          }
+          if (extra) {
+            await c.query('SET CONSTRAINTS ALL IMMEDIATE');
+            await diagnostic(c,g);
+          }
+          await c.query('COMMIT');
+          return r;
+        } catch (error) {
+          await c.query('ROLLBACK');
+          throw error;
+        }
+      };
+      const snapshot = async (g: Ready) => (await db.query(`
+        SELECT i.status AS intent,c.status AS claim,f.version,
+          (SELECT count(*)::int FROM "ExternalSignalBrokerSendResolution" WHERE "orderIntentId"=i.id) AS resolutions,
+          (SELECT count(*)::int FROM "EntryExposureClaimEvent" WHERE "claimId"=c.id) AS events
+        FROM "OrderIntent" i JOIN "EntryExposureClaim" c ON c."orderIntentId"=i.id
+        JOIN "ExternalSignalDispatchFence" f ON f."orderIntentId"=i.id WHERE i.id=$1`, [g.intentId])).rows[0];
+
+      it.each([false,true])('classifies durable revocation and commits all writes with permission=%s', async permissioned => {
+        const g = await setup(`revoked-${permissioned}`,permissioned);
+        await revoke(g);
+        const before = await snapshot(g);
+        const r = await withdraw(db,g);
+        expect(r.evidenceJson.reason).toBe('EXECUTION_AUTHORIZATION_REVOKED');
+        expect(r.permissionId !== null).toBe(permissioned);
+        expect(await snapshot(g)).toEqual({ intent: 'blocked', claim: 'RELEASED', version: String(Number(before.version)+5), resolutions: 1, events: before.events+2 });
+        await expect(resolveWithdrawal(db,g)).rejects.toThrow(/TRADINGVIEW_WITHDRAWAL/);
+        expect(fetchSpy).not.toHaveBeenCalled();
+      });
+
+      it('samples expiry after acquiring the graph and refuses forged early evidence', async () => {
+        const g = await setup('expiry');
+        const before = await snapshot(g);
+        await expect(resolveWithdrawal(db,g)).rejects.toThrow(/NO_DEFINITIVE_REASON/);
+        await expect(append(db,g,'NOT_SENT_EVIDENCE_RECORDED')).rejects.toThrow(/NOT_SENT_PHASE_INVALID/);
+        await expect(append(db,g,'RELEASED_NO_BROKER_EXPOSURE')).rejects.toThrow(/WITHOUT_RESOLUTION/);
+        expect(await snapshot(g)).toEqual(before);
+        // Shorten only the immutable deadline fixture, keeping it strictly after the authorization stamp.
+        await db.query('BEGIN');
+        await db.query("SET LOCAL session_replication_role='replica'");
+        await db.query(`UPDATE "ExternalSignalBrokerDispatchConsumption"
+          SET "authorizationDeadlineAt"=greatest("authorizedAt",clock_timestamp())+interval '2 seconds' WHERE "orderIntentId"=$1`, [g.intentId]);
+        await db.query('COMMIT');
+        const holder = await connect();
+        await holder.query('BEGIN');
+        await holder.query(`SELECT id FROM "OrderIntent" WHERE id=$1 FOR UPDATE`, [g.intentId]);
+        const contender = await connect();
+        await contender.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+        await contender.query("SET LOCAL lock_timeout='50ms'");
+        await expect(resolveWithdrawal(contender,g)).rejects.toMatchObject({ code: '55P03' });
+        await contender.query('ROLLBACK');
+        expect(await snapshot(g)).toEqual(before);
+        const base = await waiters();
+        const pending = withdraw(contender,g);
+        await untilWaiters(base+1,'withdrawal waits for intent before sampling deadline');
+        await sleep(2100);
+        await holder.query('COMMIT');
+        expect((await pending).evidenceJson.reason).toBe('DEADLINE_EXPIRED');
+      }, 30_000);
+
+      it('rejects partial writes, wrong ordering, high isolation and additional fence movement', async () => {
+        const g = await setup('atomicity',true);
+        await revoke(g);
+        const before = await snapshot(g);
+        for (const stopAt of [1,2,3,4]) {
+          await expect(withdraw(db,g,stopAt)).rejects.toThrow(/INCOMPLETE_OR_INEXACT_FENCE/);
+          expect(await snapshot(g)).toEqual(before);
+        }
+        await expect(withdraw(db,g,5,true)).rejects.toThrow(/INCOMPLETE_OR_INEXACT_FENCE/);
+        expect(await snapshot(g)).toEqual(before);
+        await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await expect(resolveWithdrawal(db,g)).rejects.toThrow(/REQUIRES_READ_COMMITTED/);
+        await db.query('ROLLBACK');
+        await db.query('BEGIN');
+        await resolveWithdrawal(db,g);
+        await expect(db.query(`UPDATE "OrderIntent" SET status='blocked',"blockReason"=$2 WHERE id=$1`, [g.intentId,reason])).rejects.toThrow(/quarantined/);
+        await db.query('ROLLBACK');
+        expect(await snapshot(g)).toEqual(before);
+      });
+
+      it('serializes two withdrawal attempts and allows later diagnostic fence movement', async () => {
+        const g = await setup('duplicate-race',true);
+        await revoke(g);
+        const before = await localFence(db,g);
+        const holder = await connect();
+        await holder.query('BEGIN');
+        await holder.query(`SELECT id FROM "ExternalSignalBrokerDispatchState" WHERE id=1 FOR UPDATE`);
+        const base = await waiters();
+        const left = await connect();
+        const right = await connect();
+        const pending = Promise.allSettled([withdraw(left,g),withdraw(right,g)]);
+        await untilWaiters(base+2,'both withdrawals overlap');
+        await holder.query('COMMIT');
+        const results = await pending;
+        expect(results.filter(r => r.status==='fulfilled')).toHaveLength(1);
+        const loser = results.find(r => r.status==='rejected');
+        expect(loser?.reason.message).toMatch(/TRADINGVIEW_WITHDRAWAL/);
+        expect(await localFence(db,g)).toBe(before+5);
+        await diagnostic(db,g);
+        expect(await localFence(db,g)).toBe(before+6);
+      });
+
+      it('rechecks the presence of P after waiting for the graph', async () => {
+        const g = await setup('p-race');
+        const before = await localFence(db,g);
+        const holder = await connect();
+        await holder.query('BEGIN');
+        await insertSendPermissionWith(holder,g.intentId,before);
+        const contender = await connect();
+        const base = await waiters();
+        const pending = withdraw(contender,g).catch(error => error);
+        await untilWaiters(base+1,'withdrawal saw permissionless snapshot while P was pending');
+        await holder.query('COMMIT');
+        expect((await pending).message).toMatch(/PERMISSION_MISMATCH/);
+        expect(await localFence(db,g)).toBe(before+1);
+        await revoke(g);
+        await withdraw(db,g);
+      });
+
+      it.each(['resolution-first','marker-first'] as const)('refuses withdrawal after concurrent %s A commits', async order => {
+        const g = await setup(`a-race-${order}`,true);
+        const before = await localFence(db,g);
+        const armed = await transactionA(g,order,{ commit: false });
+        const contender = await connect();
+        const base = await waiters();
+        const pending = withdraw(contender,g).catch(error => error);
+        await untilWaiters(base+1,'withdrawal waits behind A');
+        await armed.client.query('COMMIT');
+        expect((await pending).message).toMatch(/PRIOR_RESOLUTION_OR_DELIVERY_EVIDENCE/);
+        expect(await localFence(db,g)).toBe(before+2);
+        expect((await snapshot(g)).claim).toBe('ENTRY_SUBMITTING');
+      });
+
+      it('observes accepted EXIT committed while waiting and records the durable reason', async () => {
+        const g = await setup('exit');
+        const holder = await connect();
+        await holder.query('BEGIN');
+        await holder.query(`SELECT id FROM "ExternalSignalTradeCycle" WHERE id=
+          (SELECT "externalSignalTradeCycleId" FROM "Signal" WHERE id=$1) FOR UPDATE`, [g.signalId]);
+        const contender = await connect();
+        const base = await waiters();
+        const pending = withdraw(contender,g);
+        await untilWaiters(base+1,'withdrawal waits behind accepted EXIT');
+        const exit = await holder.query(`INSERT INTO "Signal" ("signalSourceId","strategySignalBindingId","strategyId","securityId","schemaVersion",
+          "externalEventId","externalTradeCycleRef","eventFingerprint","strategyRevision","strategySignalRevisionId","externalSignalTradeCycleId",
+          event,symbol,timeframe,"signalTime","canonicalPayloadHash")
+          SELECT "signalSourceId","strategySignalBindingId","strategyId","securityId",2,$2,"externalTradeCycleRef",$3,"strategyRevision",
+          "strategySignalRevisionId","externalSignalTradeCycleId",'EXIT_LONG',symbol,timeframe,now(),repeat('e',64) FROM "Signal" WHERE id=$1 RETURNING id`,
+          [g.signalId,`exit:${randomUUID()}`,randomUUID()]);
+        await holder.query(`INSERT INTO "ExternalSignalCorrelationWork" ("signalId",status,"attemptCount","nextAttemptAt","createdAt","updatedAt")
+          VALUES ($1,'PENDING',0,now(),now(),now())`, [exit.rows[0].id]);
+        await holder.query('COMMIT');
+        expect((await pending).evidenceJson.reason).toBe('EXIT_ACCEPTED');
+      });
+
+
+      it('uses the committed revocation when both transactions queue on the rollout lock', async () => {
+        const g = await setup('revoke-race', true);
+        const holder = await connect();
+        await holder.query('BEGIN');
+        await holder.query("SELECT pg_advisory_xact_lock(hashtext('external-signal-execution-rollout')::bigint)");
+        const base = await waiters();
+        const revoking = revoke(g);
+        await untilWaiters(base+1,'revocation queued on rollout');
+        const contender = await connect();
+        const pending = withdraw(contender,g);
+        await untilWaiters(base+2,'withdrawal queued after revocation');
+        await holder.query('COMMIT');
+        await revoking;
+        expect((await pending).evidenceJson.reason).toBe('EXECUTION_AUTHORIZATION_REVOKED');
+      });
+
+      it('starts at the locked fence after prior intent, claim and event diagnostics', async () => {
+        const g = await setup('diagnostic-race', true);
+        await revoke(g);
+        const before = await localFence(db,g);
+        const holder = await connect();
+        await holder.query('BEGIN');
+        await holder.query(`UPDATE "OrderIntent" SET "updatedAt"=clock_timestamp() WHERE id=$1`, [g.intentId]);
+        await holder.query(`UPDATE "EntryExposureClaim" SET "lastDiagnosedAt"=clock_timestamp() WHERE id=$1`, [g.claimId]);
+        await diagnostic(holder,g);
+        const contender = await connect();
+        const base = await waiters();
+        const pending = withdraw(contender,g);
+        await untilWaiters(base+1,'withdrawal waits for diagnostic edits');
+        await holder.query('COMMIT');
+        expect(Number((await pending).preResolutionFenceVersion)).toBe(before+3);
+        expect(await localFence(db,g)).toBe(before+8);
+      });
+
+      it('enforces the same evidence guards for a restricted role with DML grants and a temp shadow', async () => {
+        const g = await setup('restricted');
+        const role = `withdrawal_${randomUUID().replaceAll('-','')}`;
+        const before = await snapshot(g);
+        await db.query('BEGIN');
+        try {
+          await db.query(`CREATE ROLE ${role} NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS`);
+          await db.query(`GRANT USAGE ON SCHEMA public TO ${role}`);
+          await db.query(`GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA public TO ${role}`);
+          await db.query(`GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO ${role}`);
+          await db.query(`SET LOCAL ROLE ${role}`);
+          await db.query(`CREATE TEMP TABLE "ExternalSignalBrokerSendResolution" (id int,"orderIntentId" int)`);
+          await db.query('SET LOCAL search_path=pg_temp, public');
+          await db.query('SAVEPOINT rejected');
+          await expect(resolveWithdrawal(db,g)).rejects.toThrow(/NO_DEFINITIVE_REASON/);
+          await db.query('ROLLBACK TO SAVEPOINT rejected');
+          await expect(append(db,g,'NOT_SENT_EVIDENCE_RECORDED')).rejects.toThrow(/NOT_SENT_PHASE_INVALID/);
+          await db.query('ROLLBACK TO SAVEPOINT rejected');
+          await expect(db.query(`ALTER TABLE public."ExternalSignalBrokerSendResolution" DISABLE TRIGGER ALL`)).rejects.toThrow(/must be owner/);
+        } finally {
+          await db.query('ROLLBACK');
+        }
+        expect(await snapshot(g)).toEqual(before);
+      });
+      it('rejects existing broker and possible-delivery evidence even after revocation', async () => {
+        const g = await setup('conflict',true);
+        await revoke(g);
+        const before = await snapshot(g);
+        // Bypass only quarantine in this disposable fixture to exercise an evidence writer
+        // already holding the intent and fence. The normal broker quarantine remains tested below.
+        await quarantineOff(async () => {
+          const writer = await connect();
+          await writer.query('BEGIN');
+          await brokerOrderFor(writer,g.intentId,g.clientOrderId,g.target.securityId,`conflict-${randomUUID()}`);
+          const contender = await connect();
+          const base = await waiters();
+          const pending = withdraw(contender,g).catch(error => error);
+          await untilWaiters(base+1,'withdrawal waits for broker evidence fence owner');
+          await writer.query('COMMIT');
+          expect((await pending).message).toMatch(/PRIOR_RESOLUTION_OR_DELIVERY_EVIDENCE/);
+        });
+        expect(await snapshot(g)).toEqual({ ...before, version: String(Number(before.version)+1) });
+        const uncertain = await setup('uncertain');
+        await revoke(uncertain);
+        await db.query(`INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson") VALUES ($1,'BROKER_DELIVERY_UNCERTAIN','{}')`, [uncertain.claimId]);
+        await expect(resolveWithdrawal(db,uncertain)).rejects.toThrow(/PRIOR_RESOLUTION_OR_DELIVERY_EVIDENCE/);
+      });
+    });
     it('derives the exact effective deadline and advances the fence exactly once', async () => {
       const g = await ready('c3c-permission', { decision: false });
       await svc.worker.finalizeTradingViewDispatch(g.intentId);
@@ -666,7 +951,7 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       await expect(db.query(markerSql, [g.claimId, JSON.stringify({ protocol: 'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1' }), resolutionId + 1, permission.id, g.intentId, paperId, g.clientOrderId])).rejects.toThrow(/REQUIRES_CONSUMED_RESOLUTION|foreign key/i);
       await expect(db.query(`INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson") VALUES ($1,'ADAPTER_INVOCATION_STARTED',$2)`, [g.claimId, JSON.stringify({ protocol: 'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1' })])).rejects.toThrow(/FORGED_JSON_PROTOCOL/);
       await expect(db.query(markerSql, [g.claimId, JSON.stringify({ protocol: 'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1' }), resolutionId + 2, permission.id, g.intentId, paperId, `${g.clientOrderId}-forged`])).rejects.toThrow(/MARKER_IDENTITY_MISMATCH/);
-      await expect(db.query(`INSERT INTO "ExternalSignalBrokerSendResolution" ("orderIntentId","permissionId","tradingViewDispatchConsumptionId","marketPolicyDispatchConsumptionId",outcome,"evidenceJson") VALUES ($1,$2,$3,$4,'WITHDRAWN_NEVER_SENT','{}')`, [g.intentId, permission.id, permission.tradingViewDispatchConsumptionId, permission.marketPolicyDispatchConsumptionId])).rejects.toThrow(/WITHDRAWAL_DISABLED_C3C1B1/);
+      await expect(db.query(`INSERT INTO "ExternalSignalBrokerSendResolution" ("orderIntentId","permissionId","tradingViewDispatchConsumptionId","marketPolicyDispatchConsumptionId",outcome,"evidenceJson") VALUES ($1,$2,$3,$4,'WITHDRAWN_NEVER_SENT','{}')`, [g.intentId, permission.id, permission.tradingViewDispatchConsumptionId, permission.marketPolicyDispatchConsumptionId])).rejects.toThrow(/NO_DEFINITIVE_REASON/);
       await expect(transactionA(g, 'resolution-first', { extraFence: true })).rejects.toThrow(/advance exactly twice/);
       expect(await fenceNow(g.intentId)).toBe(before);
     }, 120_000);

@@ -422,6 +422,13 @@ does not advance the fence. Withdrawal, broker evidence, runtime writers, adapte
 transport remain disabled. A committed pair means possible delivery and permanently prohibits a
 second POST. See `docs/architecture/tradingview-paper-execution-authority.md`.
 
+Phase 4A.2C3C.1B.2A adds atomic broker-inert withdrawal for an exact unarmed pair,
+with or without P. The READ COMMITTED transaction takes the canonical dispatch graph
+locks and uses a database-clock deadline, explicit execution-authorization revocation,
+or accepted EXIT evidence. The database-stamped same-transaction resolution anchors
+the ordered not-sent event, intent block, claim release and release event at exactly
++5 fence advancement. Keep all withdrawal writers test-only until a later checkpoint.
+
 Phase 2E associates ENTRY_LONG routes with independently evaluated, immutable
 `SIGNAL_ROUTE_MARKET_ELIGIBILITY_V1` attempts. These append-only attempts link exact
 Phase 2D decisions without changing SignalEvaluation gates or outcomes. Failures are

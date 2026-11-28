@@ -7,11 +7,15 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDisposablePostgresDatabase, type DisposablePostgresDatabase } from './disposable-postgres.js';
 
-const MIGRATION = '20261116120000_tradingview_atomic_send_consumption_foundation';
-const BASELINE = '20261111120000_tradingview_send_permission_foundation';
+const ATOMIC_CONSUMPTION = '20261116120000_tradingview_atomic_send_consumption_foundation';
+const PERMISSION = '20261111120000_tradingview_send_permission_foundation';
+const ATOMIC_WITHDRAWAL = '20261127120000_tradingview_atomic_never_sent_withdrawal';
 const enabled = process.env.RUN_DATABASE_INTEGRITY_TESTS === '1' && process.env.DATABASE_URL;
 
-(enabled ? describe : describe.skip)('C3C.1B.1 upgrade from the accepted 110-migration schema', () => {
+(enabled ? describe : describe.skip).each([
+  { baseline: PERMISSION, migration: ATOMIC_CONSUMPTION, count: 111 },
+  { baseline: ATOMIC_CONSUMPTION, migration: ATOMIC_WITHDRAWAL, count: 112 },
+])('C3C upgrade to migration $count', ({ baseline, migration, count }) => {
   let disposable: DisposablePostgresDatabase;
   let scratch: string;
   let baselineConfig: string;
@@ -27,22 +31,24 @@ const enabled = process.env.RUN_DATABASE_INTEGRITY_TESTS === '1' && process.env.
     disposable = await createDisposablePostgresDatabase(process.env.DATABASE_URL!, 'c3c1b1_upgrade');
     scratch = await mkdtemp(path.join(tmpdir(), 'c3c1b1-upgrade-'));
     const names = (await readdir('prisma/migrations', { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-    expect(names.at(-1)).toBe(MIGRATION);
-    expect(names).toHaveLength(111);
+    expect(names[count - 1]).toBe(migration);
     const baselinePath = path.join(scratch, 'baseline');
     const upgradePath = path.join(scratch, 'upgrade');
     await cp('prisma/migrations', baselinePath, { recursive: true, filter: source => {
       const name = source.replaceAll('\\', '/').match(/prisma\/migrations\/(\d+_[^/]+)/)?.[1];
-      return name === undefined || name <= BASELINE;
+      return name === undefined || name <= baseline;
     } });
-    await cp('prisma/migrations', upgradePath, { recursive: true });
+    await cp('prisma/migrations', upgradePath, { recursive: true, filter: source => {
+      const name = source.replaceAll('\\', '/').match(/prisma\/migrations\/(\d+_[^/]+)/)?.[1];
+      return name === undefined || name <= migration;
+    } });
     baselineConfig = path.join(scratch, 'baseline.config.ts');
     upgradeConfig = path.join(scratch, 'upgrade.config.ts');
     const schema = path.resolve('prisma/schema.prisma').replaceAll('\\', '/');
     await writeFile(baselineConfig, `export default { schema: ${JSON.stringify(schema)}, migrations: { path: ${JSON.stringify(baselinePath.replaceAll('\\', '/'))} }, datasource: { url: process.env.DATABASE_URL } };\n`);
     await writeFile(upgradeConfig, `export default { schema: ${JSON.stringify(schema)}, migrations: { path: ${JSON.stringify(upgradePath.replaceAll('\\', '/'))} }, datasource: { url: process.env.DATABASE_URL } };\n`);
-    const baseline = prisma(baselineConfig, 'migrate', 'deploy');
-    expect(baseline.status, `${baseline.stderr}\n${baseline.stdout}`).toBe(0);
+    const deployedBaseline = prisma(baselineConfig, 'migrate', 'deploy');
+    expect(deployedBaseline.status, `${deployedBaseline.stderr}\n${deployedBaseline.stdout}`).toBe(0);
     db = new Client({ connectionString: disposable.url }); await db.connect();
     await db.query('BEGIN');
     try {
@@ -70,18 +76,18 @@ const enabled = process.env.RUN_DATABASE_INTEGRITY_TESTS === '1' && process.env.
     if (scratch) await rm(scratch, { recursive: true, force: true });
   });
 
-  it('starts at the accepted 110-migration C3C.1A schema', async () => {
-    expect((await db.query(`SELECT count(*)::int n FROM "_prisma_migrations" WHERE finished_at IS NOT NULL`)).rows[0].n).toBe(110);
-    expect((await db.query(`SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY migration_name DESC LIMIT 1`)).rows[0].migration_name).toBe(BASELINE);
-    expect((await db.query(`SELECT count(*)::int n FROM information_schema.columns WHERE table_name='EntryExposureClaimEvent' AND column_name='externalSignalBrokerProtocol'`)).rows[0].n).toBe(0);
+  it('starts at the immediate predecessor', async () => {
+    expect((await db.query(`SELECT count(*)::int n FROM "_prisma_migrations" WHERE finished_at IS NOT NULL`)).rows[0].n).toBe(count - 1);
+    expect((await db.query(`SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY migration_name DESC LIMIT 1`)).rows[0].migration_name).toBe(baseline);
+    expect((await db.query(`SELECT count(*)::int n FROM information_schema.columns WHERE table_name='EntryExposureClaimEvent' AND column_name='externalSignalBrokerProtocol'`)).rows[0].n).toBe(count - 111);
     expect(historical.events.map(event => event.eventType)).toEqual(['ADAPTER_INVOCATION_STARTED', 'HISTORICAL_DIAGNOSTIC']);
   });
 
-  it('applies only the forward C3C.1B.1 migration and leaves Prisma at zero drift', async () => {
+  it('applies only the next migration and leaves Prisma at zero drift', async () => {
     const deploy = prisma(upgradeConfig, 'migrate', 'deploy');
     expect(deploy.status, `${deploy.stderr}\n${deploy.stdout}`).toBe(0);
-    expect(deploy.stdout).toContain(MIGRATION);
-    expect((await db.query(`SELECT count(*)::int n FROM "_prisma_migrations" WHERE finished_at IS NOT NULL`)).rows[0].n).toBe(111);
+    expect(deploy.stdout).toContain(migration);
+    expect((await db.query(`SELECT count(*)::int n FROM "_prisma_migrations" WHERE finished_at IS NOT NULL`)).rows[0].n).toBe(count);
     const drift = prisma(upgradeConfig, 'migrate', 'diff', '--from-config-datasource', '--to-schema', 'prisma/schema.prisma', '--exit-code');
     expect(drift.status, `${drift.stderr}\n${drift.stdout}`).toBe(0);
     expect(drift.stdout).toContain('No difference detected');

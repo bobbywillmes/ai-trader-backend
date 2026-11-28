@@ -676,10 +676,29 @@ transaction ID (`xid8`). The ID is shared by successful savepoints and PL/pgSQL 
 The fence constraint uses this stamp to scope A's exact delta to its own transaction.
 P retains its independent `+1` contract.
 
-`WITHDRAWN_NEVER_SENT` remains refused pending C3C.1B.2. A committed `CONSUMED`/marker pair is
-possible-delivery evidence: it is never withdrawal proof, never authorizes a retry POST, and is not
-settled by the absence of `BrokerOrder`. Broker evidence quarantine, runtime writers, adapters,
-schedulers and transport remain unchanged.
+A committed `CONSUMED`/marker pair establishes possible delivery and permanently rules out
+withdrawal or a retry POST. Broker evidence quarantine remains in force.
+
+### Phase 4A.2C3C.1B.2A atomic never-sent withdrawal
+
+Migration 112 validates an exact TradingView/Market Intelligence dispatch pair under the canonical
+dispatch locks in READ COMMITTED. An existing permission must match the pair. A permissionless
+resolution requires the absence of P under the same locks. The database samples its clock after
+locking and records the first applicable reason among the elapsed effective deadline, explicit
+revocation of the frozen TradingView execution authorization, or an accepted EXIT Signal on the
+same source cycle. The submitting intent and unreleased submitting claim must have no delivery,
+dispatch-outcome, or attributable broker evidence.
+
+The resolution stamps its own top-level transaction ID and the locked starting fence. The
+same transaction appends owned not-sent evidence (+2), blocks the intent (+1), releases the claim
+(+1), and appends the release audit (+1). The database stamps the resolution identity on both
+events. Deferred checks require the full graph and exactly +5, including when the caller runs
+the checks early and then attempts more fence movement. A diagnostic committed before withdrawal
+contributes to the locked starting fence. Transaction A keeps its permission-anchored +2 contract.
+
+Only disposable test fixtures write withdrawal transactions at this checkpoint. Runtime recovery
+classification, orchestration, account-cycle lifecycle integration, and Operations UI projection
+remain separate work.
 
 Lock-order carry-forward: a transaction must not mutate `EntryExposureClaim` or an
 `EntryExposureClaimEvent` and then acquire `OrderIntent FOR UPDATE`. That unsupported
