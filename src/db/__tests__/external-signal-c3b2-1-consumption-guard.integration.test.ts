@@ -79,13 +79,18 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
   const cleanProspectives = () => db.query(`UPDATE "ExternalSignalTradeCycleAccount" SET status='BLOCKED' WHERE status='ENTRY_EXECUTION_PROSPECTIVE'`);
   const restoreAccount = () => db.query(`UPDATE "TradingAccount" SET status='ACTIVE',"tradingEnabled"=true,"killSwitchEnabled"=false,"tradingBlocked"=false WHERE id=$1`, [paperId]);
 
-  /** A real, MI-obligated marked intent: real admission, real worker claim, stranded 'submitting', and (optionally) a real MI decision. */
-  async function ready(rawLabel: string, options: { decision?: boolean; siblingAccountId?: number } = {}): Promise<Ready> {
+  async function admitted(
+    rawLabel: string,
+    options: { siblingAccountId?: number; prior?: Pick<Ready, 'target' | 'mi'> } = {},
+  ) {
     const label = rawLabel.replace(/[^a-z0-9-]+/gi, '-');
     await cleanProspectives();
-    const target = await fx.createTarget();
-    const generation = await miEnroll(target.assignmentId);
-    const authorization = await miGrant(target.assignmentId, generation);
+    const target = options.prior?.target ?? await fx.createTarget();
+    let mi = options.prior?.mi;
+    if (!mi) {
+      const generation = await miEnroll(target.assignmentId);
+      mi = { generationId: generation.id, authorizationId: (await miGrant(target.assignmentId, generation)).id };
+    }
     const graph = await fx.prospective(label, target, options.siblingAccountId == null ? undefined : { tradingAccountId: options.siblingAccountId });
     await svc.admission.processProspectiveTradingViewEntries({ db: svc.prisma, limit: 50 });
     const cycle = (await db.query(`SELECT status::text, "entryOrderIntentId" FROM "ExternalSignalTradeCycleAccount" WHERE id=$1`, [graph.accountCycleId])).rows[0];
@@ -94,9 +99,14 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     const claimId = (await db.query(`SELECT id FROM "EntryExposureClaim" WHERE "orderIntentId"=$1`, [intentId])).rows[0].id as number;
     const obligation = (await db.query(`SELECT id, "clientOrderId" FROM "ExternalSignalEntryExecutionObligation" WHERE "orderIntentId"=$1`, [intentId])).rows[0];
     expect((await db.query(`SELECT count(*)::int n FROM "OrderIntentMarketPolicyEnforcementObligation" WHERE "orderIntentId"=$1`, [intentId])).rows[0].n, 'a frozen Market Intelligence obligation').toBe(1);
-    const base = { intentId, claimId, accountCycleId: graph.accountCycleId, obligationId: obligation.id as number, clientOrderId: obligation.clientOrderId as string };
-    const workerClaimId = await fx.workerClaim({ ...base, target, cycleId: graph.cycleId, signalId: graph.signalId, routeId: graph.routeId, siblingAccountCycleId: null });
-    const result: Ready = { ...base, signalId: graph.signalId, workerClaimId, decisionId: 0, target, mi: { generationId: generation.id, authorizationId: authorization.id } };
+    return { ...graph, intentId, claimId, obligationId: obligation.id as number, clientOrderId: obligation.clientOrderId as string, target, mi };
+  }
+
+  /** A real, MI-obligated marked intent stranded after the worker claim, optionally with a real MI decision. */
+  async function ready(rawLabel: string, options: { decision?: boolean; siblingAccountId?: number } = {}): Promise<Ready> {
+    const base = await admitted(rawLabel, options);
+    const workerClaimId = await fx.workerClaim(base);
+    const result: Ready = { ...base, workerClaimId, decisionId: 0 };
     if (options.decision !== false) await decide(result);
     return result;
   }
@@ -106,6 +116,123 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     g.decisionId = prepared.decisionId;
     return g.decisionId;
   }
+
+  describe('C2 pre-pair recovery classification', () => {
+    const classify = async (intentId: number, accountId = paperId) => {
+      const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
+      return classifyTradingViewEntryRecovery(accountId, intentId);
+    };
+    const terminal = {
+      classification: 'TERMINAL_PRE_PAIR_NO_BROKER_EXPOSURE',
+      reasonCode: 'MATCHING_C2_NOT_SENT_AND_RELEASE_EVIDENCE',
+    };
+    const pending = { classification: 'UNRESOLVED', reasonCode: 'AUTHORIZATION_PAIR_NOT_ESTABLISHED' };
+
+    it('reads pre-claim kill-switch refusal by exact account and cycle even with a newer attempt for the symbol', async () => {
+      const g = await admitted('r2-kill-switch');
+      expect(await classify(g.intentId)).toMatchObject(pending);
+      await db.query(`UPDATE "TradingAccount" SET "tradingEnabled"=false,"killSwitchEnabled"=true WHERE id=$1`, [paperId]);
+      expect(await svc.worker.processTradingViewOrderIntentForC2(g.intentId)).toEqual({ outcome: 'C2_DISPATCH_REFUSED' });
+      await restoreAccount();
+      const newer = await admitted('r2-newer-same-symbol', { prior: g });
+      const snapshot = async () => (await db.query(`SELECT to_jsonb(i) AS intent, to_jsonb(c) AS claim, to_jsonb(ac) AS cycle, f.version,
+        (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM "EntryExposureClaimEvent" e WHERE e."claimId"=c.id) AS events
+        FROM "OrderIntent" i JOIN "EntryExposureClaim" c ON c."orderIntentId"=i.id
+        JOIN "ExternalSignalTradeCycleAccount" ac ON ac.id=i."externalSignalAccountCycleId"
+        JOIN "ExternalSignalDispatchFence" f ON f."orderIntentId"=i.id WHERE i.id=$1`, [g.intentId])).rows;
+      const before = await snapshot();
+      expect(await classify(g.intentId)).toMatchObject({ ...terminal, workerClaimId: null, accountCycleId: g.accountCycleId });
+      expect(await classify(newer.intentId)).toMatchObject({ ...pending, accountCycleId: newer.accountCycleId });
+      expect(await classify(g.intentId, paperId + 1)).toBeNull();
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it('reads claimed dispatch-unavailable refusal and stale claim recovery from the C2 services', async () => {
+      const refused = await admitted('r2-claimed-refusal');
+      expect(await svc.worker.processTradingViewOrderIntentForC2(refused.intentId)).toEqual({ outcome: 'C2_DISPATCH_REFUSED' });
+      expect(await classify(refused.intentId)).toMatchObject({ ...terminal, workerClaimId: expect.any(Number) });
+
+      const stale = await ready('r2-stale', { decision: false });
+      expect(await classify(stale.intentId)).toMatchObject(pending);
+      expect(await svc.worker.recoverTradingViewC2Claim(stale.intentId)).toEqual({ outcome: 'DEFINITE_NOT_SENT' });
+      expect(await classify(stale.intentId)).toMatchObject({ ...terminal, workerClaimId: stale.workerClaimId });
+    });
+
+    it('keeps an atomic C2 refusal pending when a crash interrupts the later exposure release', async () => {
+      const g = await ready('r2-interrupted', { decision: false });
+      const reason = 'TRADINGVIEW_C2_BROKER_DISPATCH_UNAVAILABLE';
+      const { appendNotSentEvidence } = await import('../../services/entry-delivery-evidence.service.js');
+      await svc.prisma.$transaction(async tx => {
+        await appendNotSentEvidence(tx, { claimId: g.claimId, orderIntentId: g.intentId, workerClaimId: g.workerClaimId,
+          classification: 'NOT_SENT_PRE_DISPATCH', producer: 'TRADINGVIEW_C2_DISPATCH_UNAVAILABLE', source: 'WORKER', reason });
+        await tx.orderIntent.update({ where: { id: g.intentId }, data: { status: 'blocked', blockReason: reason } });
+      });
+      expect(await classify(g.intentId)).toMatchObject({ classification: 'UNRESOLVED', reasonCode: 'C2_EXPOSURE_RELEASE_PENDING' });
+      const { releaseUnsubmittedEntryExposureClaim } = await import('../../services/entry-exposure-claim.service.js');
+      await releaseUnsubmittedEntryExposureClaim({ orderIntentId: g.intentId, reason });
+      expect(await classify(g.intentId)).toMatchObject(terminal);
+    });
+
+    it.each([
+      ['missing not-sent event', `DELETE FROM "EntryExposureClaimEvent" WHERE "claimId"=$1 AND "eventType"='NOT_SENT_EVIDENCE_RECORDED'`],
+      ['duplicate contradictory producer', `INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson")
+        SELECT "claimId","eventType","evidenceJson" || '{"producer":"TRADINGVIEW_C2_PRE_DISPATCH_RECOVERY"}'
+        FROM "EntryExposureClaimEvent" WHERE "claimId"=$1 AND "eventType"='NOT_SENT_EVIDENCE_RECORDED'`],
+      ['reordered events', `UPDATE "EntryExposureClaimEvent" SET id=DEFAULT WHERE "claimId"=$1 AND "eventType"='NOT_SENT_EVIDENCE_RECORDED'`],
+      ['worker claim event after refusal', `UPDATE "EntryExposureClaimEvent" SET id=DEFAULT
+        WHERE "claimId"=$1 AND "eventType"='WORKER_CLAIMED_FOR_SUBMISSION'`],
+      ['mismatched producer', `UPDATE "EntryExposureClaimEvent" SET "evidenceJson"="evidenceJson" || '{"producer":"TRADINGVIEW_C2_PRE_DISPATCH_RECOVERY"}'
+        WHERE "claimId"=$1 AND "eventType"='NOT_SENT_EVIDENCE_RECORDED'`],
+      ['mismatched worker claim', `UPDATE "EntryExposureClaimEvent" SET "evidenceJson"="evidenceJson" || '{"workerClaimId":-1}'
+        WHERE "claimId"=$1 AND "eventType"='NOT_SENT_EVIDENCE_RECORDED'`],
+      ['mismatched intent', `UPDATE "EntryExposureClaimEvent" SET "evidenceJson"="evidenceJson" || '{"orderIntentId":-1}'
+        WHERE "claimId"=$1 AND "eventType"='NOT_SENT_EVIDENCE_RECORDED'`],
+      ['mismatched release reason', `UPDATE "EntryExposureClaim" SET "releaseReason"='different' WHERE id=$1`],
+      ['submitting with released claim', `UPDATE "OrderIntent" SET status='submitting'
+        WHERE id=(SELECT "orderIntentId" FROM "EntryExposureClaim" WHERE id=$1)`],
+      ['uncertain delivery', `INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson")
+        VALUES ($1,'BROKER_DELIVERY_UNCERTAIN','{}')`],
+    ])('rejects released evidence with %s', async (_label, corrupt) => {
+      const g = await admitted('r2-corrupt');
+      expect(await svc.worker.processTradingViewOrderIntentForC2(g.intentId)).toEqual({ outcome: 'C2_DISPATCH_REFUSED' });
+      await db.query('BEGIN');
+      try {
+        // Only the disposable database owner can create these contradictory historical fixtures.
+        await db.query("SET LOCAL session_replication_role='replica'");
+        await db.query(corrupt, [g.claimId]);
+        await db.query('COMMIT');
+      } catch (error) { await db.query('ROLLBACK'); throw error; }
+      expect(await classify(g.intentId)).toMatchObject({ classification: 'INCONSISTENT_EVIDENCE' });
+    });
+
+    it('ignores another account’s broker client ID until attributable broker evidence appears', async () => {
+      const g = await admitted('r2-broker-attribution');
+      expect(await svc.worker.processTradingViewOrderIntentForC2(g.intentId)).toEqual({ outcome: 'C2_DISPATCH_REFUSED' });
+      const siblingHolder = (await db.query(`INSERT INTO "User" (email,enabled,"createdAt","updatedAt")
+        VALUES ($1,true,now(),now()) RETURNING id`, [`r2-${randomUUID()}@test`])).rows[0].id;
+      const siblingId = (await db.query(`INSERT INTO "TradingAccount" ("accountHolderUserId","displayName",environment,
+        status,"tradingEnabled","killSwitchEnabled","createdAt","updatedAt")
+        VALUES ($1,'R2 sibling','PAPER','PAUSED',false,true,now(),now()) RETURNING id`, [siblingHolder])).rows[0].id;
+      const siblingIntent = (await db.query(`INSERT INTO "OrderIntent"
+        (source,symbol,side,"orderType","timeInForce",status,"clientOrderId","rawRequestJson","tradingAccountId","createdAt","updatedAt")
+        VALUES ('manual',$1,'buy','market','day','received',$2,'{}',$3,now(),now()) RETURNING id`,
+      [g.target.symbol, `r2-sibling-${randomUUID()}`, siblingId])).rows[0].id;
+      await db.query(`INSERT INTO "BrokerOrder" ("orderIntentId","tradingAccountId",broker,"brokerOrderId","clientOrderId",
+        symbol,side,status,"rawBrokerJson","updatedAt","securityId") VALUES ($1,$2,'alpaca',$3,$4,$5,'buy','accepted','{}',now(),$6)`,
+      [siblingIntent, siblingId, randomUUID(), g.clientOrderId, g.target.symbol, g.target.securityId]);
+      expect(await classify(g.intentId, siblingId)).toBeNull();
+      expect(await classify(g.intentId)).toMatchObject(terminal);
+      await db.query('BEGIN');
+      try {
+        await db.query("SET LOCAL session_replication_role='replica'");
+        await brokerOrderFor(db, g.intentId, g.clientOrderId, g.target.securityId);
+        await db.query('COMMIT');
+      } catch (error) { await db.query('ROLLBACK'); throw error; }
+      expect(await classify(g.intentId)).toMatchObject({
+        classification: 'INCONSISTENT_EVIDENCE', reasonCode: 'UNEXPECTED_BROKER_ATTRIBUTION',
+      });
+    });
+  });
 
   const tvInsertSql = (extraColumns: string[], extraValues: string[]) => `INSERT INTO "ExternalSignalBrokerDispatchConsumption" ("orderIntentId","executionObligationId","workerClaimId","marketPolicyDispatchConsumptionId","rolloutGenerationId","executionAuthorizationId","dispatchStateVersion","clientOrderId","fenceVersion","evidenceJson"${extraColumns.map(c => `,"${c}"`).join('')})
     SELECT o."orderIntentId", o.id, wc.id, $2, o."rolloutGenerationId", o."authorizationId", wc."dispatchStateVersion", o."clientOrderId", $3, '{}'${extraValues.map(v => `,${v}`).join('')}

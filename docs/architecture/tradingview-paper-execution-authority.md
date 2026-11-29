@@ -740,7 +740,11 @@ read-only READ COMMITTED transaction and reads all evidence in one SELECT. The S
 both `observedAt` and the database-clock deadline comparison. The classifier has no runtime
 callers or execution authority.
 
-Before Operations or Operational Attention integration, distinguish pre-pair C2 attempts
-that are terminal, definitively not sent, and exposure-released from genuinely pending
-`UNRESOLVED` attempts. `DEFINITIVELY_WITHDRAWN` still requires the complete C3C withdrawal
-evidence. This distinction is deferred from the snapshot correction.
+The classifier reports `TERMINAL_PRE_PAIR_NO_BROKER_EXPOSURE` when an exact C2 worker
+refusal or stale claim recovery has one matching not-sent event and a later matching
+exposure release. The not-sent event names the producer and, for claimed attempts,
+the worker claim. The shared release event records the block reason and release basis.
+Risk refusals use the denied reason recorded in the intent's risk audit.
+A committed refusal awaiting exposure release remains `UNRESOLVED` with
+`C2_EXPOSURE_RELEASE_PENDING`. Missing or conflicting terminal evidence is inconsistent.
+`DEFINITIVELY_WITHDRAWN` requires the complete C3C withdrawal evidence.

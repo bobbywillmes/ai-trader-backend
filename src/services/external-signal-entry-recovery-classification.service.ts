@@ -2,7 +2,8 @@ import { Prisma } from '@prisma/client';
 
 import { prisma } from '../db/prisma.js';
 import {
-  ADAPTER_INVOCATION_STARTED_EVENT, DISPATCH_OUTCOME_EVENT_TYPES, NOT_SENT_EVIDENCE_EVENT, WORKER_CLAIMED_EVENT,
+  ADAPTER_INVOCATION_STARTED_EVENT, blockReasonCarriesDeliveryUncertainty, DISPATCH_OUTCOME_EVENT_TYPES,
+  NOT_SENT_EVIDENCE_EVENT, WORKER_CLAIMED_EVENT,
 } from './entry-delivery-evidence.service.js';
 
 const WITHDRAWAL = 'TRADINGVIEW_C3C_WITHDRAWAL';
@@ -42,6 +43,10 @@ type Evidence = {
   unarmedLifecycle: boolean;
   armedLifecycle: boolean;
   withdrawnLifecycle: boolean;
+  blockReason: string | null;
+  prePairConflict: boolean;
+  prePairReleasePending: boolean;
+  prePairTerminal: boolean;
 };
 
 function classify(e: Evidence) {
@@ -65,6 +70,16 @@ function classify(e: Evidence) {
     return ['INCONSISTENT_EVIDENCE', 'UNEXPECTED_DISPATCH_EVIDENCE'] as const;
   }
   if (!e.tradingViewConsumptionId) {
+    if (e.prePairConflict || blockReasonCarriesDeliveryUncertainty(e.blockReason)) {
+      return ['INCONSISTENT_EVIDENCE', 'PRE_PAIR_LIFECYCLE_MISMATCH'] as const;
+    }
+    if (e.prePairTerminal) {
+      return ['TERMINAL_PRE_PAIR_NO_BROKER_EXPOSURE', 'MATCHING_C2_NOT_SENT_AND_RELEASE_EVIDENCE'] as const;
+    }
+    if (e.prePairReleasePending) return ['UNRESOLVED', 'C2_EXPOSURE_RELEASE_PENDING'] as const;
+    if (e.released || e.notSentCount || e.releaseCount) {
+      return ['INCONSISTENT_EVIDENCE', 'C2_TERMINAL_EVIDENCE_INCOMPLETE_OR_CONTRADICTORY'] as const;
+    }
     return ['UNRESOLVED', 'AUTHORIZATION_PAIR_NOT_ESTABLISHED'] as const;
   }
   if (!e.unarmedLifecycle || e.released || e.notSentCount || e.releaseCount) {
@@ -173,6 +188,20 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
       (events.not_sent_count = 1 AND events.release_count = 1 AND events.not_sent_id < events.release_id)
         AS "withdrawalEventsMatch",
       (c."releasedAt" IS NOT NULL OR c.status = 'RELEASED') AS released,
+      i."blockReason",
+      (p.id IS NOT NULL OR events.worker_count <> CASE WHEN w.id IS NULL THEN 0 ELSE 1 END
+        OR i."trackedPositionId" IS NOT NULL OR c."trackedPositionId" IS NOT NULL OR ac."trackedPositionId" IS NOT NULL
+        OR (w.id IS NOT NULL AND i.status NOT IN ('submitting', 'blocked'))
+        OR (i.status = 'submitting' AND (c.status <> 'ENTRY_SUBMITTING' OR c."releasedAt" IS NOT NULL))
+        OR (i.status = 'blocked' AND refusal.producer IS NOT NULL AND events.not_sent_count = 0)
+        OR EXISTS (SELECT 1 FROM "EntryExposureClaimEvent" marker
+          WHERE marker."externalSignalOrderIntentId" = i.id)) AS "prePairConflict",
+      (c2.blocked_with_evidence AND events.release_count = 0
+        AND c.status = CASE WHEN w.id IS NULL THEN 'ENTRY_PENDING' ELSE 'ENTRY_SUBMITTING' END
+        AND c."releasedAt" IS NULL AND c."releaseReason" IS NULL) AS "prePairReleasePending",
+      (c2.blocked_with_evidence AND c.status = 'RELEASED'
+        AND c."releasedAt" IS NOT NULL AND c."releaseReason" = i."blockReason"
+        AND events.release_count = 1 AND events.c2_not_sent_id < events.c2_release_id) AS "prePairTerminal",
       (i.status = 'submitting' AND c.status = 'ENTRY_SUBMITTING' AND c."releasedAt" IS NULL
         AND i."trackedPositionId" IS NULL AND c."trackedPositionId" IS NULL AND ac."trackedPositionId" IS NULL
         AND (ac.status = 'ENTRY_INTENT_CREATED' OR (ac.status = 'EXIT_PENDING' AND cycle_exit.accepted)))
@@ -205,6 +234,22 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
       WHERE x."externalSignalTradeCycleId" = o."sourceCycleId" AND x.event = 'EXIT_LONG') AS accepted) cycle_exit
     CROSS JOIN LATERAL (SELECT CASE WHEN tv.id IS NOT NULL AND d."dispatchExpiresAt" IS NOT NULL
       THEN least(tv."authorizationDeadlineAt", d."dispatchExpiresAt") END AS at) deadline
+    -- The worker commits the block and not-sent event together. The shared exposure
+    -- release commits later. Risk refusals use the recorded risk reason as their block reason.
+    CROSS JOIN LATERAL (SELECT CASE
+      WHEN i."blockReason" IN ('TRADINGVIEW_C2_PRECLAIM_READINESS_REFUSED',
+        'TRADINGVIEW_ENTRY_SIGNAL_EXPIRED', 'TRADINGVIEW_C2_CLAIM_AUTHORITY_REFUSED')
+        THEN CASE WHEN w.id IS NULL THEN 'TRADINGVIEW_C2_PRECLAIM_REFUSAL' END
+      WHEN w.id IS NOT NULL THEN CASE i."blockReason"
+        WHEN 'TRADINGVIEW_C2_BROKER_DISPATCH_UNAVAILABLE' THEN 'TRADINGVIEW_C2_DISPATCH_UNAVAILABLE'
+        WHEN 'TRADINGVIEW_C2_POST_CLAIM_FAILURE' THEN 'WORKER_PRE_BOUNDARY_FAILURE'
+        WHEN 'TRADINGVIEW_C2_STALE_PRE_DISPATCH_CLAIM' THEN 'TRADINGVIEW_C2_PRE_DISPATCH_RECOVERY'
+        ELSE CASE WHEN i."blockReason" <> ''
+          AND i."rawRequestJson"#>'{riskEvaluation,allowed}' = 'false'::jsonb
+          AND i."rawRequestJson"#>>'{riskEvaluation,reason}' = i."blockReason"
+          THEN 'TRADINGVIEW_C2_RISK_REFUSAL' END
+      END
+    END AS producer) refusal
     CROSS JOIN LATERAL (
       SELECT count(*) FILTER (WHERE e."eventType" = ${ADAPTER_INVOCATION_STARTED_EVENT})::int AS adapter_count,
         COALESCE(bool_or(e."eventType" = ${ADAPTER_INVOCATION_STARTED_EVENT}
@@ -215,10 +260,25 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
           IS NOT DISTINCT FROM ROW(r.id, p.id, i.id, i."tradingAccountId", i."clientOrderId", r."preResolutionFenceVersion")), false) AS adapter_matches,
         COALESCE(bool_or(e."eventType" IN (${Prisma.join(DISPATCH_OUTCOME_EVENT_TYPES)})), false) AS outcome_present,
         COALESCE(bool_or(e."eventType" = ${WORKER_CLAIMED_EVENT}), false) AS worker_present,
+        count(*) FILTER (WHERE e."eventType" = ${WORKER_CLAIMED_EVENT})::int AS worker_count,
+        min(e.id) FILTER (WHERE e."eventType" = ${WORKER_CLAIMED_EVENT}) AS worker_event_id,
         COALESCE(bool_or(e."eventType" = ${WORKER_CLAIMED_EVENT}
           AND e."evidenceJson"->'workerClaimId' = to_jsonb(w.id)), false) AS worker_matches,
         count(*) FILTER (WHERE e."eventType" = ${NOT_SENT_EVIDENCE_EVENT})::int AS not_sent_count,
         count(*) FILTER (WHERE e."eventType" = ${RELEASE_EVENT})::int AS release_count,
+        min(e.id) FILTER (WHERE e."eventType" = ${NOT_SENT_EVIDENCE_EVENT}
+          AND e."evidenceJson"->>'producer' = refusal.producer
+          AND e."evidenceJson"->>'source' = 'WORKER'
+          AND e."evidenceJson"->>'reason' = i."blockReason"
+          AND e."evidenceJson"->'orderIntentId' = to_jsonb(i.id)
+          AND e."evidenceJson"->>'classification' = 'NOT_SENT_PRE_DISPATCH'
+          AND e."evidenceJson"->'networkRequestIssued' = 'false'::jsonb
+          AND e."evidenceJson"->>'adapterInvocation' = 'NOT_INVOKED'
+          AND e."evidenceJson"->'workerClaimId' IS NOT DISTINCT FROM to_jsonb(w.id)) AS c2_not_sent_id,
+        min(e.id) FILTER (WHERE e."eventType" = ${RELEASE_EVENT}
+          AND e."evidenceJson"->>'reason' = i."blockReason"
+          AND e."evidenceJson"->>'notSentBasis' = CASE WHEN w.id IS NULL
+            THEN 'CLAIM_NEVER_REACHED_BROKER_BOUNDARY' ELSE 'RECORDED_NOT_SENT_EVIDENCE' END) AS c2_release_id,
         min(e.id) FILTER (WHERE e."eventType" = ${NOT_SENT_EVIDENCE_EVENT}
           AND e."evidenceJson"->>'producer' = ${WITHDRAWAL}
           AND e."evidenceJson"->'workerClaimId' = to_jsonb(w.id)
@@ -228,6 +288,9 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
           AND e."evidenceJson"->'withdrawalResolutionId' = to_jsonb(r.id)) AS release_id
       FROM "EntryExposureClaimEvent" e WHERE e."claimId" = c.id
     ) events
+    CROSS JOIN LATERAL (SELECT (i.status = 'blocked' AND events.not_sent_count = 1
+      AND events.c2_not_sent_id IS NOT NULL
+      AND (w.id IS NULL OR events.worker_event_id < events.c2_not_sent_id)) AS blocked_with_evidence) c2
     WHERE i.id = ${orderIntentId} AND i."tradingAccountId" = ${tradingAccountId}
       AND i."externalSignalAccountCycleId" IS NOT NULL
   `;
