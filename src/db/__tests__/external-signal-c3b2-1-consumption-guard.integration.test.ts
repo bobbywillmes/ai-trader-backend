@@ -401,11 +401,7 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     describe('C3C.1B.2A atomic never-sent withdrawal', () => {
       const classify = async (g: Ready, accountId = paperId) => {
         const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
-        const { prisma } = await import('../prisma.js');
-        return prisma.$transaction(async tx => {
-          await tx.$executeRaw`SET TRANSACTION READ ONLY`;
-          return classifyTradingViewEntryRecovery(accountId, g.intentId, tx);
-        });
+        return classifyTradingViewEntryRecovery(accountId, g.intentId);
       };
       const reason = 'TRADINGVIEW_C3C_WITHDRAWAL';
       const setup = async (label: string, permissioned = false) => {
@@ -900,6 +896,82 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
         throw error;
       }
     };
+
+    it.each(['RepeatableRead', 'Serializable'] as const)('reads committed A evidence while native and Prisma %s snapshots remain stale', async isolationLevel => {
+      const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
+      const g = await ready(`snapshot-${isolationLevel}`, { decision: false });
+      await svc.worker.finalizeTradingViewDispatch(g.intentId);
+      await insertSendPermission(g.intentId, await fenceNow(g.intentId));
+      const before = await classifyTradingViewEntryRecovery(paperId, g.intentId);
+      expect(before).toMatchObject({ classification: 'ACTIVE_AUTHORIZATION', resolutionId: null });
+
+      const native = await connect();
+      const sessionIsolation = isolationLevel === 'RepeatableRead' ? 'REPEATABLE READ' : 'SERIALIZABLE';
+      await native.query(`SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL ${sessionIsolation}`);
+      await native.query('BEGIN READ ONLY');
+      const nativeResolution = () => native.query(`SELECT id FROM "ExternalSignalBrokerSendResolution" WHERE "orderIntentId"=$1`, [g.intentId]);
+      try {
+        expect((await nativeResolution()).rows).toEqual([]);
+        await svc.prisma.$transaction(async tx => {
+          const prismaResolution = () => tx.$queryRaw`SELECT id FROM "ExternalSignalBrokerSendResolution" WHERE "orderIntentId"=${g.intentId}`;
+          expect(await prismaResolution()).toEqual([]);
+
+          const writer = await transactionA(g, 'resolution-first', { commit: false });
+          try {
+            expect(await classifyTradingViewEntryRecovery(paperId, g.intentId)).toMatchObject({
+              classification: 'ACTIVE_AUTHORIZATION', resolutionId: null,
+            });
+            await writer.client.query('COMMIT');
+          } finally {
+            await writer.client.end();
+          }
+          const lower = (await db.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
+          expect((await nativeResolution()).rows).toEqual([]);
+          expect(await prismaResolution()).toEqual([]);
+
+          // Exercise legacy JS call sites passing a stale client despite the narrowed TS signature.
+          const nativeClient = {
+            $queryRaw: async (sql: import('@prisma/client').Prisma.Sql) => (await native.query(sql.text, sql.values)).rows,
+          };
+          for (const oldClient of [nativeClient, tx]) {
+            const after = await Reflect.apply(classifyTradingViewEntryRecovery, undefined, [paperId, g.intentId, oldClient]);
+            expect.soft(after, oldClient === tx ? 'Prisma interactive transaction' : 'native PostgreSQL transaction').toMatchObject({
+              classification: 'ARMED_POTENTIAL_DELIVERY', reasonCode: 'MATCHING_CONSUMPTION_AND_ADAPTER_MARKER',
+              resolutionId: writer.resolutionId,
+            });
+            const upper = (await db.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
+            expect(after!.observedAt.getTime()).toBeGreaterThanOrEqual(lower.getTime());
+            expect(after!.observedAt.getTime()).toBeLessThanOrEqual(upper.getTime());
+          }
+        }, { isolationLevel });
+      } finally {
+        await native.end();
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }, 120_000);
+
+    it('classifies committed evidence when new database sessions default to SERIALIZABLE', async () => {
+      const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
+      const g = await ready('snapshot-session-default', { decision: false });
+      await svc.worker.finalizeTradingViewDispatch(g.intentId);
+      await insertSendPermission(g.intentId, await fenceNow(g.intentId));
+      await svc.prisma.$disconnect();
+      await db.query(`ALTER DATABASE "${disposable.database}" SET default_transaction_isolation TO 'serializable'`);
+      try {
+        expect(await svc.prisma.$queryRaw`SHOW default_transaction_isolation`).toEqual([
+          { default_transaction_isolation: 'serializable' },
+        ]);
+        expect(await classifyTradingViewEntryRecovery(paperId, g.intentId)).toMatchObject({ classification: 'ACTIVE_AUTHORIZATION' });
+        const writer = await transactionA(g, 'resolution-first', { client: db });
+        expect(await classifyTradingViewEntryRecovery(paperId, g.intentId)).toMatchObject({
+          classification: 'ARMED_POTENTIAL_DELIVERY', resolutionId: writer.resolutionId,
+        });
+      } finally {
+        await svc.prisma.$disconnect();
+        await db.query(`ALTER DATABASE "${disposable.database}" RESET default_transaction_isolation`);
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }, 120_000);
 
     it.each(['resolution-first', 'marker-first'] as const)('commits atomic A %s with the exact +2 fence delta and no broker evidence', async order => {
       const g = await ready(`c3c-a-${order}`, { decision: false });

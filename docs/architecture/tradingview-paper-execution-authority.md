@@ -732,3 +732,15 @@ its `authorizationId`; review session-cache behavior after logout; complete the 
 exposure cross-field and malformed-date validation; and wrap long
 `externalTradeCycleRef` values on mobile. Assignment history remains intentionally
 unbounded in this corrective pass rather than expanding the backend contract.
+
+### Recovery snapshot consistency and Operations dependency
+
+The TradingView entry recovery classifier accepts the account and intent IDs. It owns a
+read-only READ COMMITTED transaction and reads all evidence in one SELECT. The SELECT supplies
+both `observedAt` and the database-clock deadline comparison. The classifier has no runtime
+callers or execution authority.
+
+Before Operations or Operational Attention integration, distinguish pre-pair C2 attempts
+that are terminal, definitively not sent, and exposure-released from genuinely pending
+`UNRESOLVED` attempts. `DEFINITIVELY_WITHDRAWN` still requires the complete C3C withdrawal
+evidence. This distinction is deferred from the snapshot correction.

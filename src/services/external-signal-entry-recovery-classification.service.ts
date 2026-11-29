@@ -81,15 +81,33 @@ function classify(e: Evidence) {
 }
 
 /**
- * Observes one marked PAPER entry by its exact account and intent. A single SELECT uses one
- * MVCC snapshot and compares deadlines at PostgreSQL precision. Results carry no dispatch authority.
+ * Observes one marked PAPER entry by its exact account and intent. Owns a read-only transaction
+ * so caller snapshots and connection isolation defaults cannot affect the evidence SELECT.
+ * The SELECT compares deadlines at PostgreSQL precision. Results carry no dispatch authority.
  */
 export async function classifyTradingViewEntryRecovery(
   tradingAccountId: number,
   orderIntentId: number,
-  db: Pick<Prisma.TransactionClient, '$queryRaw'> = prisma,
 ) {
-  const [e] = await db.$queryRaw<Evidence[]>(Prisma.sql`
+  const [e] = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    return tx.$queryRaw<Evidence[]>(evidenceQuery(tradingAccountId, orderIntentId));
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  if (!e) return null;
+  const [classification, reasonCode] = classify(e);
+  return {
+    tradingAccountId, orderIntentId, classification, reasonCode, observedAt: e.observedAt,
+    accountCycleId: e.accountCycleId, sourceCycleId: e.sourceCycleId, exposureClaimId: e.exposureClaimId,
+    workerClaimId: e.workerClaimId, tradingViewConsumptionId: e.tradingViewConsumptionId,
+    marketPolicyConsumptionId: e.marketPolicyConsumptionId, marketPolicyDecisionId: e.decisionId,
+    permissionId: e.permissionId, resolutionId: e.resolutionId, resolutionOutcome: e.outcome,
+    effectiveDeadlineAt: e.effectiveDeadlineAt,
+    withdrawalSignals: { deadlineExpired: e.expired === true, authorizationRevoked: e.revoked, exitAccepted: e.exitAccepted },
+  };
+}
+
+function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
+  return Prisma.sql`
     SELECT statement_timestamp() AS "observedAt", o."sourceCycleId",
       i."externalSignalAccountCycleId" AS "accountCycleId", c.id AS "exposureClaimId", w.id AS "workerClaimId",
       tv.id AS "tradingViewConsumptionId", mi.id AS "marketPolicyConsumptionId", d.id AS "decisionId",
@@ -212,16 +230,5 @@ export async function classifyTradingViewEntryRecovery(
     ) events
     WHERE i.id = ${orderIntentId} AND i."tradingAccountId" = ${tradingAccountId}
       AND i."externalSignalAccountCycleId" IS NOT NULL
-  `);
-  if (!e) return null;
-  const [classification, reasonCode] = classify(e);
-  return {
-    tradingAccountId, orderIntentId, classification, reasonCode, observedAt: e.observedAt,
-    accountCycleId: e.accountCycleId, sourceCycleId: e.sourceCycleId, exposureClaimId: e.exposureClaimId,
-    workerClaimId: e.workerClaimId, tradingViewConsumptionId: e.tradingViewConsumptionId,
-    marketPolicyConsumptionId: e.marketPolicyConsumptionId, marketPolicyDecisionId: e.decisionId,
-    permissionId: e.permissionId, resolutionId: e.resolutionId, resolutionOutcome: e.outcome,
-    effectiveDeadlineAt: e.effectiveDeadlineAt,
-    withdrawalSignals: { deadlineExpired: e.expired === true, authorizationRevoked: e.revoked, exitAccepted: e.exitAccepted },
-  };
+  `;
 }

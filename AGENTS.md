@@ -434,7 +434,11 @@ read of the immutable dispatch graph. The linked Market Intelligence decision an
 TradingView authorization define the effective deadline. A matching CONSUMED marker
 means possible delivery. Definitive withdrawal requires the committed resolution,
 its exact audit events, the blocked intent, and released exposure. Expiry, accepted
-EXIT, and authorization revocation are observations. The classifier has no runtime callers.
+EXIT, and authorization revocation are observations. The classifier owns a read-only READ
+COMMITTED transaction with one evidence SELECT and has no runtime callers. Before Operations
+or Operational Attention integration, distinguish terminal, definitively not-sent, exposure-released
+pre-pair C2 attempts from pending `UNRESOLVED` attempts. `DEFINITIVELY_WITHDRAWN` still requires
+the complete C3C withdrawal evidence.
 
 Phase 2E associates ENTRY_LONG routes with independently evaluated, immutable
 `SIGNAL_ROUTE_MARKET_ELIGIBILITY_V1` attempts. These append-only attempts link exact
