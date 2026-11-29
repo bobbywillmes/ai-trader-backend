@@ -80,13 +80,13 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
   const restoreAccount = () => db.query(`UPDATE "TradingAccount" SET status='ACTIVE',"tradingEnabled"=true,"killSwitchEnabled"=false,"tradingBlocked"=false WHERE id=$1`, [paperId]);
 
   /** A real, MI-obligated marked intent: real admission, real worker claim, stranded 'submitting', and (optionally) a real MI decision. */
-  async function ready(rawLabel: string, options: { decision?: boolean } = {}): Promise<Ready> {
+  async function ready(rawLabel: string, options: { decision?: boolean; siblingAccountId?: number } = {}): Promise<Ready> {
     const label = rawLabel.replace(/[^a-z0-9-]+/gi, '-');
     await cleanProspectives();
     const target = await fx.createTarget();
     const generation = await miEnroll(target.assignmentId);
     const authorization = await miGrant(target.assignmentId, generation);
-    const graph = await fx.prospective(label, target);
+    const graph = await fx.prospective(label, target, options.siblingAccountId == null ? undefined : { tradingAccountId: options.siblingAccountId });
     await svc.admission.processProspectiveTradingViewEntries({ db: svc.prisma, limit: 50 });
     const cycle = (await db.query(`SELECT status::text, "entryOrderIntentId" FROM "ExternalSignalTradeCycleAccount" WHERE id=$1`, [graph.accountCycleId])).rows[0];
     expect(cycle.status, `${label}: real admission must create the marked intent`).toBe('ENTRY_INTENT_CREATED');
@@ -399,6 +399,14 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
 
 
     describe('C3C.1B.2A atomic never-sent withdrawal', () => {
+      const classify = async (g: Ready, accountId = paperId) => {
+        const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
+        const { prisma } = await import('../prisma.js');
+        return prisma.$transaction(async tx => {
+          await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+          return classifyTradingViewEntryRecovery(accountId, g.intentId, tx);
+        });
+      };
       const reason = 'TRADINGVIEW_C3C_WITHDRAWAL';
       const setup = async (label: string, permissioned = false) => {
         const g = await ready(`withdrawal-${label}`, { decision: false });
@@ -408,6 +416,16 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       };
       const revoke = (g: Ready) => svc.authority.revokeExternalSignalEntryExecutionAuthorization(
         paperId, g.target.assignmentId, g.target.authorizationId, 'withdrawal fixture', ownerId);
+      const acceptExit = async (c: Client, g: Ready) => {
+        const exit = await c.query(`INSERT INTO "Signal" ("signalSourceId","strategySignalBindingId","strategyId","securityId","schemaVersion",
+          "externalEventId","externalTradeCycleRef","eventFingerprint","strategyRevision","strategySignalRevisionId","externalSignalTradeCycleId",
+          event,symbol,timeframe,"signalTime","canonicalPayloadHash")
+          SELECT "signalSourceId","strategySignalBindingId","strategyId","securityId",2,$2,"externalTradeCycleRef",$3,"strategyRevision",
+          "strategySignalRevisionId","externalSignalTradeCycleId",'EXIT_LONG',symbol,timeframe,now(),repeat('e',64) FROM "Signal" WHERE id=$1 RETURNING id`,
+        [g.signalId,`exit:${randomUUID()}`,randomUUID()]);
+        await c.query(`INSERT INTO "ExternalSignalCorrelationWork" ("signalId",status,"attemptCount","nextAttemptAt","createdAt","updatedAt")
+          VALUES ($1,'PENDING',0,now(),now(),now())`, [exit.rows[0].id]);
+      };
       const resolveWithdrawal = (c: Client, g: Ready) => c.query(`
         INSERT INTO public."ExternalSignalBrokerSendResolution"
           ("orderIntentId","permissionId","tradingViewDispatchConsumptionId","marketPolicyDispatchConsumptionId",outcome,"evidenceJson")
@@ -464,14 +482,104 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
 
       it.each([false,true])('classifies durable revocation and commits all writes with permission=%s', async permissioned => {
         const g = await setup(`revoked-${permissioned}`,permissioned);
+        const initial = await snapshot(g);
+        expect(await classify(g)).toMatchObject({
+          classification: 'ACTIVE_AUTHORIZATION', reasonCode: permissioned ? 'UNEXPIRED_PERMISSION' : 'UNEXPIRED_PAIR',
+          accountCycleId: g.accountCycleId, exposureClaimId: g.claimId,
+        });
+        expect(await classify(g, -1)).toBeNull();
+        expect(await snapshot(g)).toEqual(initial);
         await revoke(g);
+        expect(await classify(g)).toMatchObject({
+          classification: 'UNRESOLVED', withdrawalSignals: { authorizationRevoked: true },
+        });
         const before = await snapshot(g);
         const r = await withdraw(db,g);
         expect(r.evidenceJson.reason).toBe('EXECUTION_AUTHORIZATION_REVOKED');
         expect(r.permissionId !== null).toBe(permissioned);
         expect(await snapshot(g)).toEqual({ intent: 'blocked', claim: 'RELEASED', version: String(Number(before.version)+5), resolutions: 1, events: before.events+2 });
+        await diagnostic(db, g);
+        expect(await classify(g)).toMatchObject({ classification: 'DEFINITIVELY_WITHDRAWN', resolutionId: r.id });
         await expect(resolveWithdrawal(db,g)).rejects.toThrow(/TRADINGVIEW_WITHDRAWAL/);
         expect(fetchSpy).not.toHaveBeenCalled();
+      });
+
+      it.each([false, true])('distinguishes expiry and contradictory pair evidence with permission=%s', async permissioned => {
+        const g = await setup(`classify-expiry-${permissioned}`, permissioned);
+        // Age the entire historical authorization consistently in this disposable fixture.
+        await db.query('BEGIN');
+        await db.query("SET LOCAL session_replication_role='replica'");
+        await db.query(`UPDATE "ExternalSignalBrokerDispatchConsumption"
+          SET "authorizedAt"=statement_timestamp()-interval '2 seconds',
+              "authorizationDeadlineAt"=statement_timestamp()-interval '1 second'
+          WHERE "orderIntentId"=$1`, [g.intentId]);
+        if (permissioned) await db.query(`UPDATE "ExternalSignalBrokerSendPermission" p
+          SET "effectiveDeadlineAt"=tv."authorizationDeadlineAt",
+            "permittedAt"=tv."authorizedAt"+interval '100 milliseconds'
+          FROM "ExternalSignalBrokerDispatchConsumption" tv WHERE p."orderIntentId"=$1 AND tv."orderIntentId"=$1`, [g.intentId]);
+        await db.query('COMMIT');
+        expect(await classify(g)).toMatchObject({
+          classification: permissioned ? 'EXPIRED_PERMISSION_WITHOUT_RESOLUTION' : 'EXPIRED_PAIR_WITHOUT_PERMISSION',
+          withdrawalSignals: { deadlineExpired: true },
+        });
+        await db.query('BEGIN');
+        await db.query("SET LOCAL session_replication_role='replica'");
+        await db.query(`UPDATE "MarketPolicyBrokerDispatchConsumption" SET "clientOrderId"='wrong' WHERE "orderIntentId"=$1`, [g.intentId]);
+        await db.query('COMMIT');
+        expect(await classify(g)).toMatchObject({
+          classification: 'INCONSISTENT_EVIDENCE', reasonCode: 'AUTHORIZATION_PAIR_MISMATCH',
+        });
+      });
+
+      it('keeps a sibling account, legacy intent and foreign broker attribution outside the attempt', async () => {
+        const foreignHolder = (await db.query(`INSERT INTO "User" (email,"platformRole",enabled,"createdAt","updatedAt")
+          VALUES ($1,'SYSTEM_OWNER',true,now(),now()) RETURNING id`, [`classification-${randomUUID()}@test`])).rows[0].id;
+        const foreign = (await db.query(`INSERT INTO "TradingAccount"
+          ("accountHolderUserId","displayName",environment,status,"tradingEnabled","killSwitchEnabled","tradingBlocked","createdAt","updatedAt")
+          VALUES ($1,'Classification sibling','PAPER','ACTIVE',true,false,false,now(),now()) RETURNING id`, [foreignHolder])).rows[0].id;
+        const g = await ready('account-scope', { decision: false, siblingAccountId: foreign });
+        await svc.worker.finalizeTradingViewDispatch(g.intentId);
+        const legacy = (await db.query(`INSERT INTO "OrderIntent"
+          (source,symbol,side,"orderType","timeInForce",status,"clientOrderId","rawRequestJson","tradingAccountId","createdAt","updatedAt")
+          VALUES ('manual',$1,'buy','market','day','received',$2,'{}',$3,now(),now()) RETURNING id`,
+        [g.target.symbol, `legacy-${randomUUID()}`, foreign])).rows[0].id;
+        expect(await classify({ ...g, intentId: legacy }, foreign)).toBeNull();
+        expect(await classify(g, foreign)).toBeNull();
+        await db.query(`INSERT INTO "BrokerOrder" ("orderIntentId","tradingAccountId",broker,"brokerOrderId","clientOrderId",
+          symbol,side,status,"rawBrokerJson","updatedAt","securityId")
+          VALUES ($1,$2,'alpaca',$3,$4,$5,'buy','accepted','{}',now(),$6)`,
+        [legacy, foreign, randomUUID(), g.clientOrderId, g.target.symbol, g.target.securityId]);
+        expect(await classify(g)).toMatchObject({ classification: 'ACTIVE_AUTHORIZATION' });
+        await quarantineOff(() => db.query(`INSERT INTO "BrokerActivity"
+          ("tradingAccountId","orderIntentId",broker,mode,"activityId","activityType","rawBrokerJson","updatedAt")
+          VALUES ($1,$2,'alpaca','paper',$3,'FILL','{}',now())`, [foreign, g.intentId, randomUUID()]));
+        expect(await classify(g)).toMatchObject({
+          classification: 'INCONSISTENT_EVIDENCE', reasonCode: 'UNEXPECTED_BROKER_ATTRIBUTION',
+        });
+      });
+
+      it('distinguishes a claimed intent before authorization from an incomplete pair', async () => {
+        const g = await ready('classifier-missing-pair', { decision: false });
+        expect(await classify(g)).toMatchObject({ classification: 'UNRESOLVED', reasonCode: 'AUTHORIZATION_PAIR_NOT_ESTABLISHED' });
+        await svc.worker.finalizeTradingViewDispatch(g.intentId);
+        await db.query('BEGIN');
+        await db.query("SET LOCAL session_replication_role='replica'");
+        await db.query(`DELETE FROM "MarketPolicyBrokerDispatchConsumption" WHERE "orderIntentId"=$1`, [g.intentId]);
+        await db.query('COMMIT');
+        expect(await classify(g)).toMatchObject({ classification: 'INCONSISTENT_EVIDENCE', reasonCode: 'AUTHORIZATION_PAIR_MISMATCH' });
+      });
+
+      it('reports an accepted EXIT on a correlated cycle before a withdrawal commits', async () => {
+        const g = await setup('classifier-exit');
+        await db.query('BEGIN');
+        await acceptExit(db, g);
+        await db.query(`UPDATE "ExternalSignalTradeCycleAccount" SET status='EXIT_PENDING',"pendingExitAcceptedAt"=now() WHERE id=$1`, [g.accountCycleId]);
+        await db.query('COMMIT');
+        const before = await snapshot(g);
+        expect(await classify(g)).toMatchObject({
+          classification: 'UNRESOLVED', resolutionId: null, withdrawalSignals: { exitAccepted: true },
+        });
+        expect(await snapshot(g)).toEqual(before);
       });
 
       it('samples expiry after acquiring the graph and refuses forged early evidence', async () => {
@@ -587,16 +695,10 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
         const base = await waiters();
         const pending = withdraw(contender,g);
         await untilWaiters(base+1,'withdrawal waits behind accepted EXIT');
-        const exit = await holder.query(`INSERT INTO "Signal" ("signalSourceId","strategySignalBindingId","strategyId","securityId","schemaVersion",
-          "externalEventId","externalTradeCycleRef","eventFingerprint","strategyRevision","strategySignalRevisionId","externalSignalTradeCycleId",
-          event,symbol,timeframe,"signalTime","canonicalPayloadHash")
-          SELECT "signalSourceId","strategySignalBindingId","strategyId","securityId",2,$2,"externalTradeCycleRef",$3,"strategyRevision",
-          "strategySignalRevisionId","externalSignalTradeCycleId",'EXIT_LONG',symbol,timeframe,now(),repeat('e',64) FROM "Signal" WHERE id=$1 RETURNING id`,
-          [g.signalId,`exit:${randomUUID()}`,randomUUID()]);
-        await holder.query(`INSERT INTO "ExternalSignalCorrelationWork" ("signalId",status,"attemptCount","nextAttemptAt","createdAt","updatedAt")
-          VALUES ($1,'PENDING',0,now(),now(),now())`, [exit.rows[0].id]);
+        await acceptExit(holder, g);
         await holder.query('COMMIT');
         expect((await pending).evidenceJson.reason).toBe('EXIT_ACCEPTED');
+        expect(await classify(g)).toMatchObject({ classification: 'DEFINITIVELY_WITHDRAWN', withdrawalSignals: { exitAccepted: true } });
       });
 
 
@@ -805,9 +907,20 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       await insertSendPermission(g.intentId, await fenceNow(g.intentId));
       const before = await fenceNow(g.intentId);
       await transactionA(g, order);
+      const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
+      expect(await classifyTradingViewEntryRecovery(paperId, g.intentId)).toMatchObject({
+        classification: 'ARMED_POTENTIAL_DELIVERY', reasonCode: 'MATCHING_CONSUMPTION_AND_ADAPTER_MARKER',
+      });
       expect(await fenceNow(g.intentId)).toBe(before + 2);
       expect((await db.query(`SELECT count(*)::int r,(SELECT count(*)::int FROM "EntryExposureClaimEvent" WHERE "externalSignalOrderIntentId"=$1) e FROM "ExternalSignalBrokerSendResolution" WHERE "orderIntentId"=$1`, [g.intentId])).rows[0]).toEqual({ r: 1, e: 1 });
       expect((await db.query(`SELECT (SELECT count(*)::int FROM "BrokerOrder" WHERE "orderIntentId"=$1) o,(SELECT count(*)::int FROM "BrokerActivity" WHERE "orderIntentId"=$1) a`, [g.intentId])).rows[0]).toEqual({ o: 0, a: 0 });
+      await db.query('BEGIN');
+      await db.query("SET LOCAL session_replication_role='replica'");
+      await db.query(`DELETE FROM "EntryExposureClaimEvent" WHERE "externalSignalOrderIntentId"=$1`, [g.intentId]);
+      await db.query('COMMIT');
+      expect(await classifyTradingViewEntryRecovery(paperId, g.intentId)).toMatchObject({
+        classification: 'INCONSISTENT_EVIDENCE', reasonCode: 'CONSUMED_PROTOCOL_INCOMPLETE_OR_CONTRADICTORY',
+      });
       expect(fetchSpy).not.toHaveBeenCalled();
     }, 120_000);
 

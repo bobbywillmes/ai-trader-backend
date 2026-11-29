@@ -429,6 +429,13 @@ or accepted EXIT evidence. The database-stamped same-transaction resolution anch
 the ordered not-sent event, intent block, claim release and release event at exactly
 +5 fence advancement. Keep all withdrawal writers test-only until a later checkpoint.
 
+Phase 4A.2C3C.1B.2B.1 classifies marked PAPER entries through a single account-scoped
+read of the immutable dispatch graph. The linked Market Intelligence decision and
+TradingView authorization define the effective deadline. A matching CONSUMED marker
+means possible delivery. Definitive withdrawal requires the committed resolution,
+its exact audit events, the blocked intent, and released exposure. Expiry, accepted
+EXIT, and authorization revocation are observations. The classifier has no runtime callers.
+
 Phase 2E associates ENTRY_LONG routes with independently evaluated, immutable
 `SIGNAL_ROUTE_MARKET_ELIGIBILITY_V1` attempts. These append-only attempts link exact
 Phase 2D decisions without changing SignalEvaluation gates or outcomes. Failures are

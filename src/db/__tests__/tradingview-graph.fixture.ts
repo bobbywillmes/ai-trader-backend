@@ -58,8 +58,8 @@ export async function createTradingViewGraphFixture(db: Client) {
   }
 
   /** Prospective TradingView ENTRY admission candidate: no intent, claim or obligation yet. */
-  async function prospective(label: string, target: { securityId: number; assignmentId: number; subscriptionId: number; symbol: string }) {
-    const graph = await buildCycle(label, target);
+  async function prospective(label: string, target: { securityId: number; assignmentId: number; subscriptionId: number; symbol: string }, siblingAccount?: { tradingAccountId: number }) {
+    const graph = await buildCycle(label, target, siblingAccount);
     await db.query(`UPDATE "ExternalSignalTradeCycleAccount" SET status='ENTRY_EXECUTION_PROSPECTIVE',"entryRolloutGenerationId"=$2 WHERE id=$1`, [graph.accountCycleId, executeGenerationId]);
     return graph;
   }

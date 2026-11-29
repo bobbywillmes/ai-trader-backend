@@ -497,7 +497,9 @@ const fenceOf = async (c: Client, intentId: number) => Number((await c.query(`SE
           if (e.isDirectory()) { if (e.name !== '__tests__' && e.name !== 'node_modules') walk(p); continue; }
           if (!/\.ts$/.test(e.name) || /\.test\.ts$/.test(e.name) || /database-security-/.test(e.name)) continue;
           const text = fs.readFileSync(p, 'utf8');
-          if (/ExternalSignalBrokerSendPermission|ExternalSignalBrokerSendResolution|externalSignalBrokerSend(Permission|Resolution)/.test(text)) hits.push(p.replaceAll('\\\\','/'));
+          const sqlWrite = /(?:INSERT\\s+INTO|UPDATE|DELETE\\s+FROM|MERGE\\s+INTO|TRUNCATE(?:\\s+TABLE)?)\\s+(?:public\\.)?"ExternalSignalBrokerSend(?:Permission|Resolution)"/i;
+          const prismaWrite = /externalSignalBrokerSend(?:Permission|Resolution)\\s*\\.\\s*(?:create(?:Many)?|update(?:Many)?|upsert|delete(?:Many)?)\\s*\\(/;
+          if (sqlWrite.test(text) || prismaWrite.test(text)) hits.push(p.replaceAll('\\\\','/'));
         } })('src'); process.stdout.write(JSON.stringify(hits));`], { encoding: 'utf8' });
       expect(JSON.parse(out)).toEqual([]);
     });
