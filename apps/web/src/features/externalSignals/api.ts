@@ -1,6 +1,17 @@
 import { apiRequest, getApiUrl } from "../../lib/api";
+import { isTradingViewRecovery } from "./tradingViewRecovery";
 import type { CreateBinding, CreateSource, ListResult, OperationsResult, Resources, Section, Source, UpdateBinding, UpdateSource, Revision, AuthorityMode } from "./types";
 const root = "/api/external-signal-admin";
+export async function getTradingViewRecovery(accountId: number, intentId: number, token: string, signal: AbortSignal) {
+  const result = await apiRequest<unknown>(
+    `/api/order-intents/trading-accounts/${accountId}/${intentId}/tradingview-recovery`,
+    { token, signal, cache: 'no-store' },
+  );
+  if (!isTradingViewRecovery(result) || result.tradingAccountId !== accountId || result.orderIntentId !== intentId) {
+    throw new Error('Recovery response did not match the requested intent.');
+  }
+  return result;
+}
 export function listExternalSignals<K extends Section>(section: K, query: string, token: string | null) {
   return apiRequest<ListResult<K>>(`${root}/${section}?${query}`, { token });
 }

@@ -46,6 +46,8 @@ type ApiRequestOptions = {
   method?: string;
   token?: string | null;
   body?: unknown;
+  signal?: AbortSignal;
+  cache?: RequestCache;
 };
 
 function serializeBody(body: unknown): BodyInit | undefined {
@@ -87,6 +89,8 @@ export async function apiRequest<T>(
     method: options.method ?? 'GET',
     headers,
     body,
+    ...(options.signal && { signal: options.signal }),
+    ...(options.cache && { cache: options.cache }),
   });
 
   const responseText = await response.text();

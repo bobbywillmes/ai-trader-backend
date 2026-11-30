@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCycleLifecycle, ExecutionLifecycle, OperationsCycle } from './types';
 import { absence, matchLifecycles, parseExecutionLifecycle, truncationNotice } from './lifecycle';
 const mocks = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock('../../lib/api', () => ({ apiRequest: mocks.request }));
+vi.mock('../../lib/api', async importOriginal => ({
+  ...await importOriginal<typeof import('../../lib/api')>(), apiRequest: mocks.request,
+}));
 import { OperationsTab } from './OperationsTab';
 
 const meta = (total = 0, returned = Math.min(total, 100)) => ({ returned, total, truncated: returned < total });
@@ -71,6 +73,16 @@ beforeEach(() => {
     if (path.endsWith('/execution-rollouts')) return { activeExecutionGenerationId: null, executionEpochAt: null, rolloutStateVersion: 1, generations: [], activationEvents: [] };
     if (path.endsWith('/broker-dispatch-state')) return { state: { version: 1, activeRolloutGenerationId: null, activatedAt: null }, activationEvents: [] };
     if (path.includes('/entry-execution-authorizations')) return { authorizations: [] };
+    if (path === '/api/order-intents/trading-accounts/120/70/tradingview-recovery') return {
+      tradingAccountId: 120, orderIntentId: 70, authority: 'OBSERVATION_ONLY',
+      classification: 'DEFINITIVELY_WITHDRAWN', reasonCode: 'MATCHING_ATOMIC_WITHDRAWAL_EVIDENCE',
+      observedAt: '2026-11-04T10:11:00Z', effectiveDeadlineAt: '2026-11-04T10:05:00Z',
+      resolutionOutcome: 'WITHDRAWN_NEVER_SENT',
+      withdrawalSignals: { deadlineExpired: true, authorizationRevoked: false, exitAccepted: false },
+      evidence: { sourceCycleId: 40, accountCycleId: 20, exposureClaimId: 60, workerClaimId: 81,
+        tradingViewConsumptionId: 91, marketPolicyConsumptionId: 92, marketPolicyDecisionId: 93,
+        permissionId: null, resolutionId: 99 },
+    };
     if (path.endsWith('/operations/40')) { if (detailError) throw new Error('boom'); return detail; }
     if (path.includes('/operations?')) return listResult([cycleWith([account(20)], undefined)]);
     throw new Error(path);
@@ -297,6 +309,10 @@ describe('Operations execution lifecycle UI', () => {
     const general = { ...attention, id: 18, code: 'GENERAL_REVIEW', resolutionPolicy: 'OPERATOR_REVIEW' };
     detail = cycleWith([account(20)], envelope([lifecycleFor(20, { lifecycle: { stage: 'AUTHORIZATION_COMMITTED', reasonCode: 'AUTHORIZATION_COMMITTED_SEND_NOT_ESTABLISHED' }, readiness: { scope: 'PAPER_BUY' }, evidence: { orderIntent: intent('submitting'), ...obligations, exposure: heldClaim('UNRESOLVED'), authorization: pair }, recovery: { authoritativeReconciliationRequired: true, unresolvedAuthoritativeOnlyCount: 2, activeAttentionCount: 3, activeOperationalAttention: [attention, general], activeOperationalAttentionMetadata: meta(3, 2), operationalAttention: [attention, general], operationalAttentionMetadata: meta(3, 2) } })]));
     mount(); await open();
+    await within(screen.getByTestId('lifecycle-20')).findByText('DEFINITIVELY_WITHDRAWN');
+    expect(mocks.request).toHaveBeenCalledWith('/api/order-intents/trading-accounts/120/70/tradingview-recovery',
+      expect.objectContaining({ token: 'owner', cache: 'no-store' }));
+    expect(screen.getByText('Authorization committed')).toBeTruthy();
     const warning = screen.getByTestId('authoritative-reconciliation-warning');
     expect(warning.textContent).toMatch(/Unresolved authoritative-only attention: 2/);
     expect(warning.textContent).toMatch(/BROKER_STATE_UNKNOWN/);
@@ -306,6 +322,20 @@ describe('Operations execution lifecycle UI', () => {
     expect(warning.textContent).toMatch(/Nothing on this page releases or reconciles exposure/);
     expect(screen.queryByTestId('retained-exposure-warning')).toBeNull();
     expect(within(warning).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('skips recovery for missing intents and out-of-scope account cycles', async () => {
+    const live = account(22);
+    live.tradingAccount.environment = 'LIVE';
+    detail = cycleWith([account(20), account(21), live], envelope([
+      lifecycleFor(20),
+      lifecycleFor(21, { readiness: { scope: 'OUT_OF_SCOPE' }, evidence: { orderIntent: intent('blocked', 71) } }),
+      lifecycleFor(22, { readiness: { scope: 'PAPER_BUY' }, evidence: { orderIntent: intent('blocked', 72) } }),
+    ]));
+    mount(); await open();
+    await screen.findByTestId('lifecycle-22');
+    expect(screen.queryByRole('region', { name: 'TradingView entry recovery' })).toBeNull();
+    expect(calls.some(([path]) => path.endsWith('/tradingview-recovery'))).toBe(false);
   });
 
   it('more than 100 evidence records show truncation notices and stay collapsed by default', async () => {
@@ -486,11 +516,11 @@ describe('Operations execution lifecycle UI', () => {
   });
 
   it.each([
-    [{ readiness: { assignmentAuthorityState: 'FROZEN_EFFECTIVE', effectiveAssignmentAuthority: false }, evidence: { executionObligation: obligations.executionObligation } }, 'boolean disagreement'],
-    [{ readiness: { assignmentAuthorityState: 'FROZEN_EFFECTIVE', effectiveAssignmentAuthority: true } }, 'missing obligation'],
-    [{ readiness: { assignmentAuthorityState: 'NOT_YET_FROZEN', effectiveAssignmentAuthority: true } }, 'not-yet-frozen effective'],
-  ])('renders contradictory lifecycle authority indeterminate: %s', async (overrides) => {
-    detail = cycleWith([account(20)], envelope([lifecycleFor(20, overrides as Overrides)]));
+    ['boolean disagreement', { readiness: { assignmentAuthorityState: 'FROZEN_EFFECTIVE', effectiveAssignmentAuthority: false }, evidence: { executionObligation: obligations.executionObligation } }],
+    ['missing obligation', { readiness: { assignmentAuthorityState: 'FROZEN_EFFECTIVE', effectiveAssignmentAuthority: true } }],
+    ['not-yet-frozen effective', { readiness: { assignmentAuthorityState: 'NOT_YET_FROZEN', effectiveAssignmentAuthority: true } }],
+  ] satisfies [string, Overrides][])('renders contradictory lifecycle authority indeterminate: %s', async (_label, overrides) => {
+    detail = cycleWith([account(20)], envelope([lifecycleFor(20, overrides)]));
     mount(); await open();
     const card = await screen.findByTestId('assignment-authority-20');
     expect(card.textContent).toContain('Indeterminate — lifecycle evidence unavailable or inconsistent');

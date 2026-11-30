@@ -3,6 +3,7 @@ import { Alert, Badge, Button, Card, Group, Stack, Text } from '@mantine/core';
 import { stamp } from './presentation';
 import { absence, matchLifecycles, parseExecutionLifecycle, stageColor, stageLabel, truncationNotice } from './lifecycle';
 import type { AccountCycleLifecycle, ExecutionLifecycle, OperationsCycle, TruncationMetadata } from './types';
+import { TradingViewRecoverySection } from './TradingViewRecoverySection';
 
 type AccountCycle = OperationsCycle['accountCycles'][number];
 const show = (value: unknown, fallback = 'none') => value === null || value === undefined || value === '' ? fallback : String(value);
@@ -77,7 +78,7 @@ function Recovery({ item, account }: { item: AccountCycleLifecycle; account: Acc
   </>;
 }
 
-function AccountLifecycle({ item, account }: { item: AccountCycleLifecycle; account: AccountCycle }) {
+function AccountLifecycle({ item, account, token }: { item: AccountCycleLifecycle; account: AccountCycle; token: string | null }) {
   const { readiness: r, evidence: e, recovery } = item, stage = item.lifecycle.stage, pair = e.authorization, hasIntent = e.orderIntent !== null;
   return <Stack gap="xs" mt="xs" data-testid={`lifecycle-${account.id}`}>
     <Group gap="xs" align="flex-start" wrap="wrap">
@@ -91,6 +92,14 @@ function AccountLifecycle({ item, account }: { item: AccountCycleLifecycle; acco
       {e.exposure && <Badge variant="light" color={e.exposure.held ? 'orange' : 'teal'}>Exposure {e.exposure.held ? 'held' : 'settled'}</Badge>}
     </Group>
     <Recovery item={item} account={account} />
+    {token && e.orderIntent && r.scope === 'PAPER_BUY' && account.tradingAccount.environment === 'PAPER'
+      && account.tradingAccountId === account.tradingAccount.id &&
+      <TradingViewRecoverySection
+        key={JSON.stringify([account.tradingAccountId, e.orderIntent.id, e.orderIntent.status, e.orderIntent.updatedAt])}
+        accountId={account.tradingAccountId}
+        intentId={e.orderIntent.id}
+        token={token}
+      />}
     <Ladder item={item} hasIntent={hasIntent} />
     <Disclosure title="Identity" summary={e.orderIntent ? `Intent #${e.orderIntent.id}` : 'No marked intent'}>
       <Line label="Account">{account.tradingAccount.displayName} ({account.tradingAccount.environment})</Line>
@@ -142,12 +151,12 @@ function AccountLifecycle({ item, account }: { item: AccountCycleLifecycle; acco
 }
 
 /** Lifecycle for one account cycle, resolved strictly by accountCycleId. */
-export function AccountCycleLifecycleView({ account, lifecycle }: { account: AccountCycle; lifecycle: ExecutionLifecycle | null }) {
+export function AccountCycleLifecycleView({ account, lifecycle, token }: { account: AccountCycle; lifecycle: ExecutionLifecycle | null; token: string | null }) {
   if (!lifecycle) return <Text size="xs" c="dimmed" mt="xs">Execution lifecycle projection unavailable for this account cycle.</Text>;
   const matches = matchLifecycles([account.id], lifecycle).byId.get(account.id) ?? [];
   if (matches.length === 0) return <Text size="xs" c="dimmed" mt="xs">No execution lifecycle evidence was returned for account cycle #{account.id}.</Text>;
   if (matches.length > 1) return <Alert color="red" mt="xs">Contradictory lifecycle projections ({matches.length}) were returned for account cycle #{account.id}; none is displayed.</Alert>;
-  return <AccountLifecycle item={matches[0]!} account={account} />;
+  return <AccountLifecycle item={matches[0]!} account={account} token={token} />;
 }
 
 const sourceMessages: Record<string, string> = {
