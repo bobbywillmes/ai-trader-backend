@@ -166,7 +166,7 @@ export async function createUserSession(args: {
   };
 }
 
-export async function getUserSessionFromToken(rawToken: string) {
+export async function getUserSessionFromToken(rawToken: string, { touchLastSeen = true } = {}) {
   const tokenHash = hashSessionToken(rawToken);
 
   const session = await prisma.userSession.findUnique({
@@ -192,12 +192,12 @@ export async function getUserSessionFromToken(rawToken: string) {
     return null;
   }
 
-  await prisma.userSession.update({
-    where: { id: session.id },
-    data: {
-      lastSeenAt: new Date(),
-    },
-  });
+  if (touchLastSeen) {
+    await prisma.userSession.update({
+      where: { id: session.id },
+      data: { lastSeenAt: new Date() },
+    });
+  }
 
   return session;
 }

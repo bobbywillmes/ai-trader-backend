@@ -1,6 +1,9 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
+import type { Server } from 'node:http';
+import express from 'express';
+import { Prisma } from '@prisma/client';
 import { Client, DatabaseError } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDisposablePostgresDatabase, type DisposablePostgresDatabase } from './disposable-postgres.js';
@@ -43,6 +46,35 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
   let db: Client, observer: Client;
   let fx: Awaited<ReturnType<typeof createTradingViewGraphFixture>>;
   let paperId: number, ownerId: number;
+  const localFetch = globalThis.fetch;
+  let recoveryServer: Server;
+  let recoveryUrl: string;
+  const adminKey = randomUUID();
+
+  function readRecovery(accountId: number | string, intentId: number, headers: Record<string, string> = { 'ai-trader-api-key': adminKey }) {
+    return localFetch(`${recoveryUrl}/${accountId}/${intentId}/tradingview-recovery?tradingAccountId=2147483647`, { headers });
+  }
+
+  async function expectRecoveryProjection(intentId: number, accountId: number, result: Awaited<ReturnType<typeof import('../../services/external-signal-entry-recovery-classification.service.js').classifyTradingViewEntryRecovery>>) {
+    const response = await readRecovery(accountId, intentId);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    if (!result) {
+      expect(response.status).toBe(404);
+      return;
+    }
+    expect(response.status).toBe(200);
+    const {
+      tradingAccountId, orderIntentId, classification, reasonCode, observedAt,
+      effectiveDeadlineAt, resolutionOutcome, withdrawalSignals, ...evidence
+    } = result;
+    const body = await response.json() as { observedAt: string };
+    expect(body).toEqual({
+      tradingAccountId, orderIntentId, classification, reasonCode,
+      observedAt: expect.any(String), effectiveDeadlineAt: effectiveDeadlineAt?.toISOString() ?? null,
+      resolutionOutcome, withdrawalSignals, evidence, authority: 'OBSERVATION_ONLY',
+    });
+    expect(Date.parse(body.observedAt)).toBeGreaterThanOrEqual(observedAt.getTime());
+  }
   let svc: {
     authority: typeof import('../../services/external-signal-execution-authority.service.js');
     enforcement: typeof import('../../services/assignment-market-policy-enforcement-authorization.service.js');
@@ -120,7 +152,9 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
   describe('C2 pre-pair recovery classification', () => {
     const classify = async (intentId: number, accountId = paperId) => {
       const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
-      return classifyTradingViewEntryRecovery(accountId, intentId);
+      const result = await classifyTradingViewEntryRecovery(accountId, intentId);
+      await expectRecoveryProjection(intentId, accountId, result);
+      return result;
     };
     const terminal = {
       classification: 'TERMINAL_PRE_PAIR_NO_BROKER_EXPOSURE',
@@ -420,6 +454,15 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     db = await connect(); observer = await connect();
     fx = await createTradingViewGraphFixture(db);
     ({ paperId, ownerId } = fx);
+    vi.stubEnv('AI_TRADER_ADMIN_API_KEY', adminKey);
+    const app = express();
+    app.use('/api/order-intents', (await import('../../routes/order-intents.routes.js')).default);
+    app.use((await import('../../middleware/error-handler.js')).errorHandler);
+    recoveryServer = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => recoveryServer.once('listening', resolve));
+    const address = recoveryServer.address();
+    if (!address || typeof address === 'string') throw new Error('Recovery API has no TCP address');
+    recoveryUrl = `http://127.0.0.1:${address.port}/api/order-intents/trading-accounts`;
     svc = {
       authority: await import('../../services/external-signal-execution-authority.service.js'),
       enforcement: await import('../../services/assignment-market-policy-enforcement-authorization.service.js'),
@@ -458,6 +501,11 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
   afterEach(async () => { await restoreAccount(); });
 
   afterAll(async () => {
+    if (recoveryServer) {
+      recoveryServer.closeAllConnections();
+      await new Promise<void>((resolve, reject) => recoveryServer.close(error => error ? reject(error) : resolve()));
+    }
+    vi.unstubAllEnvs();
     for (const client of open) await client.query('ROLLBACK').catch(() => undefined);
     await (await import('../../services/trading-account-workflow-lock.service.js')).closeTradingAccountWorkflowLockPool().catch(() => undefined);
     await svc?.prisma.$disconnect();
@@ -467,6 +515,62 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
   });
 
   // =============================================================================================================
+  it('authorizes the exact path account without writing bearer session or lifecycle state', async () => {
+    const g = await ready('recovery-api-member', { decision: false });
+    const user = await svc.prisma.user.create({ data: { email: `${randomUUID()}@test`, platformRole: 'ACCOUNT_USER' } });
+    const token = randomUUID();
+    const session = await svc.prisma.userSession.create({ data: {
+      userId: user.id, tokenHash: createHash('sha256').update(token).digest('hex'),
+      expiresAt: new Date(Date.now() + 60_000),
+    } });
+    const bearer = { authorization: `Bearer ${token}` };
+    expect((await readRecovery(paperId, g.intentId, {})).status).toBe(401);
+    expect((await readRecovery(paperId, g.intentId, bearer)).status).toBe(403);
+    expect((await readRecovery(`${paperId}junk`, g.intentId, bearer)).status).toBe(400);
+    await svc.prisma.tradingAccountMembership.create({ data: { tradingAccountId: paperId, userId: user.id } });
+    expect((await readRecovery(paperId, 2_147_483_647, bearer)).status).toBe(404);
+    const fence = await fenceNow(g.intentId);
+    const response = await readRecovery(paperId, g.intentId, bearer);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ tradingAccountId: paperId, orderIntentId: g.intentId,
+      classification: 'UNRESOLVED', authority: 'OBSERVATION_ONLY' });
+    expect(await svc.prisma.userSession.findUnique({ where: { id: session.id } })).toEqual(session);
+    expect(await fenceNow(g.intentId)).toBe(fence);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    await db.query('BEGIN');
+    try {
+      await db.query("SET LOCAL session_replication_role='replica'");
+      await db.query(`UPDATE "TradingAccount" SET environment='LIVE' WHERE id=$1`, [paperId]);
+      await db.query('COMMIT');
+      expect((await readRecovery(paperId, g.intentId, bearer)).status).toBe(404);
+    } finally {
+      await db.query('ROLLBACK');
+      await db.query('BEGIN');
+      await db.query("SET LOCAL session_replication_role='replica'");
+      await db.query(`UPDATE "TradingAccount" SET environment='PAPER' WHERE id=$1`, [paperId]);
+      await db.query('COMMIT');
+    }
+  });
+
+  it.each([
+    new Error('private classifier diagnostics'),
+    new Prisma.PrismaClientInitializationError('private connection diagnostics', 'test', 'P1001'),
+    new Prisma.PrismaClientKnownRequestError('private transaction expiry diagnostics', { code: 'P2028', clientVersion: 'test' }),
+  ])('fails closed for classifier errors ($name)', async failure => {
+    const transaction = vi.spyOn(svc.prisma, '$transaction').mockRejectedValueOnce(failure);
+    try {
+      const response = await readRecovery(paperId, 1);
+      expect(response.status).toBe(500);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({
+        error: 'HttpError', message: 'TradingView recovery classification is unavailable.', details: null,
+      });
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
   describe('the legitimate pair', () => {
     it('uses the real test-only finalizer to commit one atomic pair and recover duplicates or a lost commit acknowledgement', async () => {
       const g = await ready('service-finalizer', { decision: false });
@@ -640,7 +744,9 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     describe('C3C.1B.2A atomic never-sent withdrawal', () => {
       const classify = async (g: Ready, accountId = paperId) => {
         const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
-        return classifyTradingViewEntryRecovery(accountId, g.intentId);
+        const result = await classifyTradingViewEntryRecovery(accountId, g.intentId);
+        if (accountId > 0) await expectRecoveryProjection(g.intentId, accountId, result);
+        return result;
       };
       const reason = 'TRADINGVIEW_C3C_WITHDRAWAL';
       const setup = async (label: string, permissioned = false) => {
@@ -733,7 +839,7 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
         expect(r.evidenceJson.reason).toBe('EXECUTION_AUTHORIZATION_REVOKED');
         expect(r.permissionId !== null).toBe(permissioned);
         expect(await snapshot(g)).toEqual({ intent: 'blocked', claim: 'RELEASED', version: String(Number(before.version)+5), resolutions: 1, events: before.events+2 });
-        await diagnostic(db, g);
+        await append(db, g, 'SUBMITTED_ORDER_LOCAL_BROKER_ORDER_MISSING');
         expect(await classify(g)).toMatchObject({ classification: 'DEFINITIVELY_WITHDRAWN', resolutionId: r.id });
         await expect(resolveWithdrawal(db,g)).rejects.toThrow(/TRADINGVIEW_WITHDRAWAL/);
         expect(fetchSpy).not.toHaveBeenCalled();
@@ -1157,9 +1263,11 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
 
           const writer = await transactionA(g, 'resolution-first', { commit: false });
           try {
-            expect(await classifyTradingViewEntryRecovery(paperId, g.intentId)).toMatchObject({
+            const uncommitted = await classifyTradingViewEntryRecovery(paperId, g.intentId);
+            expect(uncommitted).toMatchObject({
               classification: 'ACTIVE_AUTHORIZATION', resolutionId: null,
             });
+            await expectRecoveryProjection(g.intentId, paperId, uncommitted);
             await writer.client.query('COMMIT');
           } finally {
             await writer.client.end();
@@ -1182,6 +1290,8 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
             expect(after!.observedAt.getTime()).toBeGreaterThanOrEqual(lower.getTime());
             expect(after!.observedAt.getTime()).toBeLessThanOrEqual(upper.getTime());
           }
+          const committed = await classifyTradingViewEntryRecovery(paperId, g.intentId);
+          await expectRecoveryProjection(g.intentId, paperId, committed);
         }, { isolationLevel });
       } finally {
         await native.end();
@@ -1219,9 +1329,11 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       const before = await fenceNow(g.intentId);
       await transactionA(g, order);
       const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
-      expect(await classifyTradingViewEntryRecovery(paperId, g.intentId)).toMatchObject({
+      const armed = await classifyTradingViewEntryRecovery(paperId, g.intentId);
+      expect(armed).toMatchObject({
         classification: 'ARMED_POTENTIAL_DELIVERY', reasonCode: 'MATCHING_CONSUMPTION_AND_ADAPTER_MARKER',
       });
+      await expectRecoveryProjection(g.intentId, paperId, armed);
       expect(await fenceNow(g.intentId)).toBe(before + 2);
       expect((await db.query(`SELECT count(*)::int r,(SELECT count(*)::int FROM "EntryExposureClaimEvent" WHERE "externalSignalOrderIntentId"=$1) e FROM "ExternalSignalBrokerSendResolution" WHERE "orderIntentId"=$1`, [g.intentId])).rows[0]).toEqual({ r: 1, e: 1 });
       expect((await db.query(`SELECT (SELECT count(*)::int FROM "BrokerOrder" WHERE "orderIntentId"=$1) o,(SELECT count(*)::int FROM "BrokerActivity" WHERE "orderIntentId"=$1) a`, [g.intentId])).rows[0]).toEqual({ o: 0, a: 0 });

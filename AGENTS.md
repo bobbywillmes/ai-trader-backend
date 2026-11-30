@@ -435,7 +435,7 @@ TradingView authorization define the effective deadline. A matching CONSUMED mar
 means possible delivery. Definitive withdrawal requires the committed resolution,
 its exact audit events, the blocked intent, and released exposure. Expiry, accepted
 EXIT, and authorization revocation are observations. The classifier owns a read-only READ
-COMMITTED transaction with one evidence SELECT and has no runtime callers. A pre-pair C2 refusal
+COMMITTED transaction with one evidence SELECT. A pre-pair C2 refusal
 with matching not-sent and release evidence is `TERMINAL_PRE_PAIR_NO_BROKER_EXPOSURE`.
 A committed C2 refusal waiting for release remains `UNRESOLVED`.
 `DEFINITIVELY_WITHDRAWN` requires the complete C3C withdrawal evidence.
@@ -443,7 +443,11 @@ A committed C2 refusal waiting for release remains `UNRESOLVED`.
 Phase 4A.2C3C.1B.2B.2A recognizes producer-specific terminal sweep, stale admission,
 and account deactivation releases as `TERMINAL_PRE_PAIR_RECOVERY_RELEASED`.
 Keep the exact claim audit, producer evidence and lifecycle checks in the same
-read-only snapshot. The classifier still has no runtime callers. See
+read-only snapshot. Phase 4A.2C3C.1B.2B.2B.1 exposes that snapshot through the
+account-authorized OrderIntent Operations API. The read skips bearer-session
+activity writes, returns observation-only evidence with `Cache-Control: no-store`,
+and grants no execution or recovery authority. Preserve L1 and L2 as prerequisites
+for any Operational Attention automation. See
 `docs/architecture/tradingview-paper-execution-authority.md`.
 
 Phase 2E associates ENTRY_LONG routes with independently evaluated, immutable

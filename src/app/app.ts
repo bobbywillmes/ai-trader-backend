@@ -111,7 +111,7 @@ export function createApp(options: { beforeBusinessRoutes?: RequestHandler[] } =
   app.use('/api/dashboard', requireAdminAccess, dashboardRoutes);
   app.use('/api/positions', requireAdminAccess, positionsRoutes);
   app.use('/api/orders', requireAdminAccess, ordersRoutes);
-  app.use('/api/order-intents', requireAdminAccess, orderIntentsRoutes);
+  app.use('/api/order-intents', orderIntentsRoutes);
   app.use('/api/tracked-positions', requireAdminAccess, trackedPositionsRoutes);
   app.use('/api/entry-decisions', requireAdminAccess, entryDecisionsRoutes);
   app.use('/api/trade-cycles', requireAdminAccess, tradeCyclesRoutes);

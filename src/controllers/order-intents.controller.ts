@@ -1,6 +1,9 @@
 import type { Request, Response, NextFunction } from 'express';
 import { getRecentOrderIntents, getOrderIntentById } from '../services/order-audit.service.js';
 import { HttpError } from '../errors/http-error.js';
+import { logger } from '../config/logger.js';
+import { Prisma } from '@prisma/client';
+import { classifyTradingViewEntryRecovery } from '../services/external-signal-entry-recovery-classification.service.js';
 import {
   getAccessibleOrderIntentOperationalEvidence,
   listAccessibleOrderIntentHistory,
@@ -137,4 +140,57 @@ export async function orderIntentOperationalEvidenceController(req: Request, res
       includeRawEvidence,
     }));
   } catch (error) { next(error); }
+}
+
+export async function orderIntentTradingViewRecoveryController(req: Request, res: Response, next: NextFunction) {
+  const tradingAccountId = res.locals.authorizedTradingAccountId;
+  if (tradingAccountId === undefined) {
+    next(new HttpError(403, 'Access to this trading account is not permitted.'));
+    return;
+  }
+  const orderIntentId = Number(req.params.orderIntentId);
+  let result: Awaited<ReturnType<typeof classifyTradingViewEntryRecovery>>;
+  try {
+    result = await classifyTradingViewEntryRecovery(tradingAccountId, orderIntentId);
+  } catch (error) {
+    const prismaCode = error instanceof Prisma.PrismaClientKnownRequestError
+      || error instanceof Prisma.PrismaClientInitializationError
+      ? ('code' in error ? error.code : error.errorCode)
+      : undefined;
+    logger.error({ tradingAccountId, orderIntentId, prismaCode }, 'TradingView recovery classification failed');
+    next(new HttpError(500, 'TradingView recovery classification is unavailable.'));
+    return;
+  }
+
+  if (!result) {
+    next(new HttpError(404, 'TradingView PAPER entry OrderIntent was not found.'));
+    return;
+  }
+
+  res.json({
+    tradingAccountId,
+    orderIntentId,
+    classification: result.classification,
+    reasonCode: result.reasonCode,
+    observedAt: result.observedAt,
+    effectiveDeadlineAt: result.effectiveDeadlineAt,
+    resolutionOutcome: result.resolutionOutcome,
+    withdrawalSignals: {
+      deadlineExpired: result.withdrawalSignals.deadlineExpired,
+      authorizationRevoked: result.withdrawalSignals.authorizationRevoked,
+      exitAccepted: result.withdrawalSignals.exitAccepted,
+    },
+    evidence: {
+      sourceCycleId: result.sourceCycleId,
+      accountCycleId: result.accountCycleId,
+      exposureClaimId: result.exposureClaimId,
+      workerClaimId: result.workerClaimId,
+      tradingViewConsumptionId: result.tradingViewConsumptionId,
+      marketPolicyConsumptionId: result.marketPolicyConsumptionId,
+      marketPolicyDecisionId: result.marketPolicyDecisionId,
+      permissionId: result.permissionId,
+      resolutionId: result.resolutionId,
+    },
+    authority: 'OBSERVATION_ONLY',
+  });
 }

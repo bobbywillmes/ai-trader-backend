@@ -77,6 +77,19 @@ export async function requireAdminAccess(
   res: Response,
   next: NextFunction,
 ) {
+  return authenticateAdminAccess(req, res, next, getUserSessionFromToken);
+}
+
+export async function requireReadOnlyAdminAccess(req: Request, res: Response, next: NextFunction) {
+  return authenticateAdminAccess(req, res, next, token => getUserSessionFromToken(token, { touchLastSeen: false }));
+}
+
+async function authenticateAdminAccess(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  readSession: typeof getUserSessionFromToken,
+) {
   const providedApiKey = readApiKey(req);
   const adminApiKey = process.env.AI_TRADER_ADMIN_API_KEY;
 
@@ -105,7 +118,7 @@ export async function requireAdminAccess(
     return;
   }
 
-  const session = await getUserSessionFromToken(bearerToken);
+  const session = await readSession(bearerToken);
 
   if (!session) {
     res.status(401).json({

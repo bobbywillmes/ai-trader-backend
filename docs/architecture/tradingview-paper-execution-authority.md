@@ -796,3 +796,41 @@ proof relies on the existing producer-specific audit reason and the locked relea
 check. The mutable claim `releaseReason` must agree with the audit. Its value alone
 cannot establish release or its producer. Cycle reconciliation may follow release
 in a separate transaction. Cycle status supplies no proof of non-delivery.
+
+### C3C.1B.2B.2B.1 Operations read API
+
+`GET /api/order-intents/trading-accounts/:tradingAccountId/:orderIntentId/tradingview-recovery`
+uses the standard admin API key or an enabled user's unexpired, unrevoked bearer
+session. Bearer authentication skips the session activity update for this read.
+The route requires `tradingAccount.read` and uses `requireTradingAccountAccess`
+on the positive integer path account ID. System owners and the static admin key
+have owner access. Other callers require explicit membership, including when
+the account is missing. Missing membership returns 403. An authorized lookup
+with no exact marked PAPER entry returns 404, including a foreign intent ID,
+an unmarked intent, or a non-PAPER account.
+
+The response carries the account and intent IDs, classification, reason code,
+UTC observation and effective deadline, send resolution outcome, withdrawal
+observations, and classifier evidence IDs. Optional evidence is nullable.
+Each response uses `Cache-Control: no-store`. A classifier failure returns a
+sanitized 500 and logs the account and intent IDs and any known Prisma code.
+The classifier takes a fresh read-only snapshot per request. The response
+authority is always `OBSERVATION_ONLY`. UI consumers should show the observation
+time and interpret `ACTIVE_AUTHORIZATION` as a historical pair or permission
+observed before its effective deadline. Current risk, kill-switch, and Market
+Intelligence requirements are outside this read contract.
+
+- **L1.** Before Operational Attention automation relies on producer-specific release
+  labels, review the shared release writer and its immutable claim audit. Persist
+  and verify explicit producer identity and the prior status relevant to each
+  guarded transition, with the proof committed alongside the release. Existing
+  rows without that proof need an explicit historical handling rule. The reason
+  and basis currently distinguish observations for display.
+- **L2.** Before any Operational Attention suppression or resolution, review
+  `SUBMITTED_ORDER_LOCAL_BROKER_ORDER_MISSING` in the claim evidence classifier
+  and the intended reconciliation workflow. Recovery classification currently
+  tolerates this diagnostic. Automation must explicitly preserve or hand off
+  the missing-broker-order reconciliation work until authoritative evidence
+  resolves it, even when the recovery classification is terminal. This endpoint
+  preserves the accepted classification and grants no permission to send, retry,
+  withdraw, or release exposure.
