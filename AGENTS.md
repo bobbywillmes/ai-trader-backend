@@ -440,6 +440,12 @@ with matching not-sent and release evidence is `TERMINAL_PRE_PAIR_NO_BROKER_EXPO
 A committed C2 refusal waiting for release remains `UNRESOLVED`.
 `DEFINITIVELY_WITHDRAWN` requires the complete C3C withdrawal evidence.
 
+Phase 4A.2C3C.1B.2B.2A recognizes producer-specific terminal sweep, stale admission,
+and account deactivation releases as `TERMINAL_PRE_PAIR_RECOVERY_RELEASED`.
+Keep the exact claim audit, producer evidence and lifecycle checks in the same
+read-only snapshot. The classifier still has no runtime callers. See
+`docs/architecture/tradingview-paper-execution-authority.md`.
+
 Phase 2E associates ENTRY_LONG routes with independently evaluated, immutable
 `SIGNAL_ROUTE_MARKET_ELIGIBILITY_V1` attempts. These append-only attempts link exact
 Phase 2D decisions without changing SignalEvaluation gates or outcomes. Failures are

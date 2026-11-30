@@ -748,3 +748,51 @@ Risk refusals use the denied reason recorded in the intent's risk audit.
 A committed refusal awaiting exposure release remains `UNRESOLVED` with
 `C2_EXPOSURE_RELEASE_PENDING`. Missing or conflicting terminal evidence is inconsistent.
 `DEFINITIVELY_WITHDRAWN` requires the complete C3C withdrawal evidence.
+
+C3C.1B.2B.2A adds `TERMINAL_PRE_PAIR_RECOVERY_RELEASED` for these producer contracts:
+
+- `C2_TERMINAL_SWEEP_RELEASE`. The order worker calls `recoverTerminalEntryClaimsForAccount`
+  under the lifecycle mutation workflow lock, before stale admission recovery. The sweep
+  leases a held claim for a terminal intent and uses its existing C2 refusal proof.
+  The blocked intent retains its C2 reason. Claimed attempts retain the exact worker
+  claim and its preceding claim event. The sweep adds no second not-sent event.
+  The shared release adds a later `RELEASED_NO_BROKER_EXPOSURE` event and sets the claim
+  to `RELEASED` in one transaction. Its audit reason is
+  `TERMINAL_INTENT_VERIFIED_NEVER_SUBMITTED`. The basis is `RECORDED_NOT_SENT_EVIDENCE`
+  for claimed attempts or `CLAIM_NEVER_REACHED_BROKER_BOUNDARY` for preclaim refusals.
+  A failed release transaction leaves the committed C2 refusal awaiting release.
+- `STALE_ADMISSION_RECOVERY_RELEASE` and `STALE_ADMISSION_TERMINAL_SWEEP_RELEASE`.
+  Under the exposure advisory lock and intent row lock, stale admission verifies the
+  held `ENTRY_PENDING` claim and `received` intent have each aged 15 minutes by the
+  PostgreSQL clock. It requires no worker claim, position, dispatch or broker evidence.
+  It commits the `failed` intent with the `STALE_ADMISSION_NEVER_DISPATCHED` block
+  reason and one `STALE_ADMISSION_NEVER_EXECUTABLE` not-sent event. That event identifies
+  the intent, the `STALE_ADMISSION_RECOVERY` source, the pre-transition status and the
+  absence of dispatch and broker records. The database checks the claim age when the
+  event is inserted. The recovery transaction checks intent inactivity before updating
+  its timestamp. A separate release transaction records
+  `STALE_ADMISSION_NEVER_SUBMITTED` and `CLAIM_NEVER_REACHED_BROKER_BOUNDARY` on the
+  released claim's audit. If interrupted, the classification is
+  `UNRESOLVED` with `STALE_ADMISSION_EXPOSURE_RELEASE_PENDING` while the claim remains
+  pending. A subsequent sweep may release it with the sweep reason and the same basis.
+- `ACCOUNT_DEACTIVATION_RELEASE`. Under the account operational-state workflow lock,
+  the deactivation transaction conditionally blocks a pending BUY with the
+  `Trading account deactivated: ` reason prefix, releases exposure, and writes the account
+  audit. The shared release rechecks the claim under the exposure advisory lock.
+  Its `CLAIM_NEVER_REACHED_BROKER_BOUNDARY` basis records a check of the prior claim
+  state (`ENTRY_PENDING` or `ADMISSION_BLOCKED`) and absence of adapter markers.
+  The release also rejects contradictory dispatch, delivery and broker evidence.
+  The exact claim audit records `ACCOUNT_DEACTIVATED_BEFORE_SUBMISSION` and this basis.
+  The classifier requires no worker claim or not-sent events. A concurrent winner
+  of the pending-intent transition prevents this writer from blocking that intent.
+  An audit failure rolls back the intent block and release together.
+
+Each classification requires the exact marked origin graph, terminal intent, one
+matching release audit and consistent claim state. A pair, permission, resolution,
+adapter marker, attributable broker evidence or contradictory delivery evidence
+excludes these classifications. The shared release writes an immutable claim event
+with reason and basis. It has no separate producer ID or prior-status field, so the
+proof relies on the existing producer-specific audit reason and the locked release
+check. The mutable claim `releaseReason` must agree with the audit. Its value alone
+cannot establish release or its producer. Cycle reconciliation may follow release
+in a separate transaction. Cycle status supplies no proof of non-delivery.

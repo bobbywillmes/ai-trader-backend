@@ -127,6 +127,118 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       reasonCode: 'MATCHING_C2_NOT_SENT_AND_RELEASE_EVIDENCE',
     };
     const pending = { classification: 'UNRESOLVED', reasonCode: 'AUTHORIZATION_PAIR_NOT_ESTABLISHED' };
+    const recovered = (reasonCode: string) => ({ classification: 'TERMINAL_PRE_PAIR_RECOVERY_RELEASED', reasonCode });
+
+    async function interruptAudit(claimId: number, run: () => Promise<void>) {
+      await db.query(`CREATE FUNCTION f1_interrupt_release_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'F1 simulated audit failure'; END $$;
+        CREATE TRIGGER f1_interrupt_release_audit BEFORE INSERT ON "EntryExposureClaimEvent"
+        FOR EACH ROW WHEN (NEW."claimId" = ${claimId} AND NEW."eventType" = 'RELEASED_NO_BROKER_EXPOSURE')
+        EXECUTE FUNCTION f1_interrupt_release_audit()`);
+      try {
+        await run();
+      } finally {
+        await db.query(`DROP TRIGGER f1_interrupt_release_audit ON "EntryExposureClaimEvent";
+          DROP FUNCTION f1_interrupt_release_audit()`);
+      }
+    }
+
+    async function corruptEvidence(statement: string, id: number) {
+      await db.query('BEGIN');
+      try {
+        await db.query("SET LOCAL session_replication_role='replica'");
+        await db.query(statement, [id]);
+        await db.query('COMMIT');
+      } catch (error) {
+        await db.query('ROLLBACK');
+        throw error;
+      }
+    }
+
+    it.each([false, true])('classifies a real terminal sweep after an interrupted C2 refusal (preclaim=%s)', async preclaim => {
+      const g = await admitted('f1-sweep');
+      if (preclaim) await db.query(`UPDATE "TradingAccount" SET "tradingEnabled"=false,"killSwitchEnabled"=true WHERE id=$1`, [paperId]);
+      try {
+        await interruptAudit(g.claimId, async () => {
+          expect(await svc.worker.processTradingViewOrderIntentForC2(g.intentId)).toEqual({ outcome: 'C2_DISPATCH_REFUSED' });
+          expect(await classify(g.intentId)).toMatchObject({ classification: 'UNRESOLVED', reasonCode: 'C2_EXPOSURE_RELEASE_PENDING' });
+        });
+      } finally {
+        await restoreAccount();
+      }
+      await db.query(`UPDATE "EntryExposureClaim" SET "lastDiagnosedAt"=NULL WHERE id=$1`, [g.claimId]);
+      const { recoverTerminalEntryClaimsForAccount } = await import('../../services/entry-dispatch-recovery.service.js');
+      expect(await recoverTerminalEntryClaimsForAccount(paperId)).toMatchObject({ attempted: expect.arrayContaining([g.claimId]) });
+      expect(await classify(g.intentId)).toMatchObject({
+        ...recovered('C2_TERMINAL_SWEEP_RELEASE'), workerClaimId: preclaim ? null : expect.any(Number),
+      });
+      if (preclaim) {
+        const newer = await admitted('f1-newer-same-symbol', { prior: g });
+        expect(await classify(newer.intentId)).toMatchObject(pending);
+        expect(await classify(g.intentId)).toMatchObject({ ...recovered('C2_TERMINAL_SWEEP_RELEASE'), accountCycleId: g.accountCycleId });
+        expect(await classify(g.intentId, paperId + 1)).toBeNull();
+      } else {
+        await corruptEvidence(`INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson")
+          SELECT "claimId","eventType","evidenceJson" || '{"producer":"TRADINGVIEW_C2_PRE_DISPATCH_RECOVERY"}'
+          FROM "EntryExposureClaimEvent" WHERE "claimId"=$1 AND "eventType"='NOT_SENT_EVIDENCE_RECORDED'`, g.claimId);
+        expect(await classify(g.intentId)).toMatchObject({ classification: 'INCONSISTENT_EVIDENCE' });
+      }
+    });
+
+    it.each([false, true])('classifies stale admission after the real release or sweep retry (interrupt=%s)', async interrupt => {
+      const g = await admitted('f1-stale');
+      // Recreate the already-committed admission snapshot before its risk result, then age it.
+      await corruptEvidence(`UPDATE "OrderIntent" SET status='received', "updatedAt"=now()-interval '20 minutes' WHERE id=$1`, g.intentId);
+      await corruptEvidence(`UPDATE "EntryExposureClaim" SET "acquiredAt"=now()-interval '20 minutes' WHERE id=$1`, g.claimId);
+      const recovery = await import('../../services/entry-dispatch-recovery.service.js');
+      const recover = async () => {
+        expect(await recovery.recoverStaleAdmissionClaimsForAccount(paperId)).toMatchObject({ attempted: expect.arrayContaining([g.claimId]) });
+      };
+      if (interrupt) {
+        await interruptAudit(g.claimId, recover);
+        expect(await classify(g.intentId)).toMatchObject({ classification: 'UNRESOLVED', reasonCode: 'STALE_ADMISSION_EXPOSURE_RELEASE_PENDING' });
+        await db.query(`UPDATE "EntryExposureClaim" SET "lastDiagnosedAt"=NULL WHERE id=$1`, [g.claimId]);
+        await recovery.recoverTerminalEntryClaimsForAccount(paperId);
+      } else {
+        await recover();
+      }
+      expect(await classify(g.intentId)).toMatchObject(recovered(interrupt
+        ? 'STALE_ADMISSION_TERMINAL_SWEEP_RELEASE' : 'STALE_ADMISSION_RECOVERY_RELEASE'));
+      await corruptEvidence(`UPDATE "EntryExposureClaimEvent" SET "evidenceJson"=jsonb_set("evidenceJson", '{proof,basis}', '"WRONG"')
+        WHERE "claimId"=$1 AND "eventType"='NOT_SENT_EVIDENCE_RECORDED'`, g.claimId);
+      expect(await classify(g.intentId)).toMatchObject({ classification: 'INCONSISTENT_EVIDENCE' });
+    });
+
+    it.each([
+      ['wrong basis', `UPDATE "EntryExposureClaimEvent" SET "evidenceJson"="evidenceJson" || '{"notSentBasis":"RECORDED_NOT_SENT_EVIDENCE"}'
+        WHERE "claimId"=$1 AND "eventType"='RELEASED_NO_BROKER_EXPOSURE'`],
+      ['wrong audit producer', `UPDATE "EntryExposureClaimEvent" SET "evidenceJson"="evidenceJson" || '{"reason":"TERMINAL_INTENT_VERIFIED_NEVER_SUBMITTED"}'
+        WHERE "claimId"=$1 AND "eventType"='RELEASED_NO_BROKER_EXPOSURE'`],
+      ['missing audit', `DELETE FROM "EntryExposureClaimEvent" WHERE "claimId"=$1 AND "eventType"='RELEASED_NO_BROKER_EXPOSURE'`],
+      ['duplicate audit', `INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson")
+        SELECT "claimId","eventType","evidenceJson" FROM "EntryExposureClaimEvent" WHERE "claimId"=$1 AND "eventType"='RELEASED_NO_BROKER_EXPOSURE'`],
+      ['wrong mutable release reason', `UPDATE "EntryExposureClaim" SET "releaseReason"='wrong' WHERE id=$1`],
+      ['mismatched claim identity', `UPDATE "EntryExposureClaim" SET "securityId"=-1 WHERE id=$1`],
+      ['mismatched source cycle', `UPDATE "ExternalSignalEntryExecutionObligation" SET "sourceCycleId"=-1
+        WHERE "orderIntentId"=(SELECT "orderIntentId" FROM "EntryExposureClaim" WHERE id=$1)`],
+      ['adapter marker', `INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson") VALUES ($1,'ADAPTER_INVOCATION_STARTED','{}')`],
+    ])('rejects deactivation evidence with %s after verifying the real atomic producer', async (_label, corrupt) => {
+      const g = await admitted('f1-deactivation');
+      const { deactivateTradingAccountForAdmin } = await import('../../services/trading-account.service.js');
+      const deactivate = () => deactivateTradingAccountForAdmin(paperId, { reason: 'F1 fixture pause' }, ownerId);
+      try {
+        await interruptAudit(g.claimId, async () => {
+          await expect(deactivate()).rejects.toThrow(/F1 simulated audit failure/);
+          expect(await classify(g.intentId)).toMatchObject(pending);
+        });
+        await deactivate();
+        expect(await classify(g.intentId)).toMatchObject({ ...recovered('ACCOUNT_DEACTIVATION_RELEASE'), workerClaimId: null });
+      } finally {
+        await restoreAccount();
+      }
+      await corruptEvidence(corrupt, g.claimId);
+      expect(await classify(g.intentId)).toMatchObject({ classification: 'INCONSISTENT_EVIDENCE' });
+    });
 
     it('reads pre-claim kill-switch refusal by exact account and cycle even with a newer attempt for the symbol', async () => {
       const g = await admitted('r2-kill-switch');

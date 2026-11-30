@@ -9,6 +9,10 @@ import {
 const WITHDRAWAL = 'TRADINGVIEW_C3C_WITHDRAWAL';
 const RELEASE_EVENT = 'RELEASED_NO_BROKER_EXPOSURE';
 const ADAPTER_PROTOCOL = 'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1';
+const SWEEP_RELEASE = 'TERMINAL_INTENT_VERIFIED_NEVER_SUBMITTED';
+const STALE_RELEASE = 'STALE_ADMISSION_NEVER_SUBMITTED';
+const STALE_ADMISSION_BLOCK = 'STALE_ADMISSION_NEVER_DISPATCHED: the admission did not complete and its intent never became executable; it was not requeued and a new entry requires a new admission decision.';
+const DEACTIVATION_RELEASE = 'ACCOUNT_DEACTIVATED_BEFORE_SUBMISSION';
 
 type Evidence = {
   observedAt: Date;
@@ -47,6 +51,9 @@ type Evidence = {
   prePairConflict: boolean;
   prePairReleasePending: boolean;
   prePairTerminal: boolean;
+  recoveryRelease: 'C2_TERMINAL_SWEEP_RELEASE' | 'STALE_ADMISSION_RECOVERY_RELEASE'
+    | 'STALE_ADMISSION_TERMINAL_SWEEP_RELEASE' | 'ACCOUNT_DEACTIVATION_RELEASE' | null;
+  staleReleasePending: boolean;
 };
 
 function classify(e: Evidence) {
@@ -76,7 +83,9 @@ function classify(e: Evidence) {
     if (e.prePairTerminal) {
       return ['TERMINAL_PRE_PAIR_NO_BROKER_EXPOSURE', 'MATCHING_C2_NOT_SENT_AND_RELEASE_EVIDENCE'] as const;
     }
+    if (e.recoveryRelease) return ['TERMINAL_PRE_PAIR_RECOVERY_RELEASED', e.recoveryRelease] as const;
     if (e.prePairReleasePending) return ['UNRESOLVED', 'C2_EXPOSURE_RELEASE_PENDING'] as const;
+    if (e.staleReleasePending) return ['UNRESOLVED', 'STALE_ADMISSION_EXPOSURE_RELEASE_PENDING'] as const;
     if (e.released || e.notSentCount || e.releaseCount) {
       return ['INCONSISTENT_EVIDENCE', 'C2_TERMINAL_EVIDENCE_INCOMPLETE_OR_CONTRADICTORY'] as const;
     }
@@ -194,6 +203,9 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
         OR (w.id IS NOT NULL AND i.status NOT IN ('submitting', 'blocked'))
         OR (i.status = 'submitting' AND (c.status <> 'ENTRY_SUBMITTING' OR c."releasedAt" IS NOT NULL))
         OR (i.status = 'blocked' AND refusal.producer IS NOT NULL AND events.not_sent_count = 0)
+        OR (i.status = 'failed' AND i."blockReason" = ${STALE_ADMISSION_BLOCK} AND events.not_sent_count = 0)
+        OR (i.status = 'blocked' AND i."blockReason" LIKE 'Trading account deactivated: %'
+          AND c."releasedAt" IS NULL)
         OR EXISTS (SELECT 1 FROM "EntryExposureClaimEvent" marker
           WHERE marker."externalSignalOrderIntentId" = i.id)) AS "prePairConflict",
       (c2.blocked_with_evidence AND events.release_count = 0
@@ -202,6 +214,23 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
       (c2.blocked_with_evidence AND c.status = 'RELEASED'
         AND c."releasedAt" IS NOT NULL AND c."releaseReason" = i."blockReason"
         AND events.release_count = 1 AND events.c2_not_sent_id < events.c2_release_id) AS "prePairTerminal",
+      CASE WHEN c.status = 'RELEASED' AND c."releasedAt" IS NOT NULL AND events.release_count = 1
+        AND recovery.no_conflict
+        THEN CASE
+          WHEN c2.blocked_with_evidence AND events.c2_not_sent_id < events.sweep_release_id
+            AND c."releaseReason" = ${SWEEP_RELEASE} THEN 'C2_TERMINAL_SWEEP_RELEASE'
+          WHEN stale.failed_with_evidence AND events.stale_not_sent_id < events.stale_release_id
+            AND c."releaseReason" = ${STALE_RELEASE} THEN 'STALE_ADMISSION_RECOVERY_RELEASE'
+          WHEN stale.failed_with_evidence AND events.stale_not_sent_id < events.sweep_release_id
+            AND c."releaseReason" = ${SWEEP_RELEASE} THEN 'STALE_ADMISSION_TERMINAL_SWEEP_RELEASE'
+          WHEN i.status = 'blocked' AND i."blockReason" LIKE 'Trading account deactivated: %'
+            AND w.id IS NULL AND events.not_sent_count = 0 AND events.deactivation_release_id IS NOT NULL
+            AND c."releaseReason" = ${DEACTIVATION_RELEASE} THEN 'ACCOUNT_DEACTIVATION_RELEASE'
+        END
+      END AS "recoveryRelease",
+      (stale.failed_with_evidence AND events.release_count = 0 AND recovery.no_conflict
+        AND c.status = 'ENTRY_PENDING' AND c."releasedAt" IS NULL AND c."releaseReason" IS NULL)
+        AS "staleReleasePending",
       (i.status = 'submitting' AND c.status = 'ENTRY_SUBMITTING' AND c."releasedAt" IS NULL
         AND i."trackedPositionId" IS NULL AND c."trackedPositionId" IS NULL AND ac."trackedPositionId" IS NULL
         AND (ac.status = 'ENTRY_INTENT_CREATED' OR (ac.status = 'EXIT_PENDING' AND cycle_exit.accepted)))
@@ -266,6 +295,13 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
           AND e."evidenceJson"->'workerClaimId' = to_jsonb(w.id)), false) AS worker_matches,
         count(*) FILTER (WHERE e."eventType" = ${NOT_SENT_EVIDENCE_EVENT})::int AS not_sent_count,
         count(*) FILTER (WHERE e."eventType" = ${RELEASE_EVENT})::int AS release_count,
+        COALESCE(bool_or((e."eventType" LIKE 'RELEASED%' AND e."eventType" <> ${RELEASE_EVENT})
+          OR e."eventType" IN ('POSITION_ATTACHED', 'POSITION_ATTACHMENT_CONFLICT',
+            'OBSERVED_UNATTRIBUTED_BROKER_POSITION', 'UNSUBMITTED_RELEASE_REFUSED',
+            'BROKER_ORDER_ACCEPTED', 'BROKER_ORDER_RECOVERED', 'BROKER_ORDER_STATUS_OBSERVED',
+            'BROKER_ORDER_FILLED_AWAITING_POSITION', 'RECOVERY_LINKED_LOCAL_BROKER_ORDER',
+            'RECOVERY_FOUND_BROKER_ORDER', 'FULL_FILL_IMPORTED_AWAITING_POSITION', 'FULL_FILL_LINKED_TO_POSITION')),
+          false) AS other_lifecycle,
         min(e.id) FILTER (WHERE e."eventType" = ${NOT_SENT_EVIDENCE_EVENT}
           AND e."evidenceJson"->>'producer' = refusal.producer
           AND e."evidenceJson"->>'source' = 'WORKER'
@@ -275,10 +311,32 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
           AND e."evidenceJson"->'networkRequestIssued' = 'false'::jsonb
           AND e."evidenceJson"->>'adapterInvocation' = 'NOT_INVOKED'
           AND e."evidenceJson"->'workerClaimId' IS NOT DISTINCT FROM to_jsonb(w.id)) AS c2_not_sent_id,
+        min(e.id) FILTER (WHERE e."eventType" = ${NOT_SENT_EVIDENCE_EVENT}
+          AND e."evidenceJson"->'orderIntentId' = to_jsonb(i.id)
+          AND NOT (e."evidenceJson" ? 'workerClaimId')
+          AND e."evidenceJson" @> '{
+            "producer":"STALE_ADMISSION_NEVER_EXECUTABLE","source":"STALE_ADMISSION_RECOVERY",
+            "classification":"NOT_SENT_PRE_DISPATCH","adapterInvocation":"NOT_INVOKED",
+            "networkRequestIssued":false,"executionAuthority":"NONE",
+            "proof":{"basis":"CLAIM_NEVER_LEFT_ENTRY_PENDING","intentStatus":"received","thresholdMs":900000,
+              "consumptionId":null,"dispatchDecisionId":null,"dispatchDecisionOutcome":null,
+              "unenforcedDispatchId":null,"unenforcedDispatchBasis":null,"liveArmingTerminationId":null,
+              "dispatchOpportunityEvents":0,"brokerOrders":0,"brokerActivities":0}
+          }'::jsonb AND e."evidenceJson"->>'reason' = ${STALE_RELEASE}) AS stale_not_sent_id,
         min(e.id) FILTER (WHERE e."eventType" = ${RELEASE_EVENT}
           AND e."evidenceJson"->>'reason' = i."blockReason"
           AND e."evidenceJson"->>'notSentBasis' = CASE WHEN w.id IS NULL
             THEN 'CLAIM_NEVER_REACHED_BROKER_BOUNDARY' ELSE 'RECORDED_NOT_SENT_EVIDENCE' END) AS c2_release_id,
+        min(e.id) FILTER (WHERE e."eventType" = ${RELEASE_EVENT}
+          AND e."evidenceJson" = jsonb_build_object('reason', ${SWEEP_RELEASE}::text, 'notSentBasis',
+            CASE WHEN w.id IS NULL THEN 'CLAIM_NEVER_REACHED_BROKER_BOUNDARY' ELSE 'RECORDED_NOT_SENT_EVIDENCE' END))
+          AS sweep_release_id,
+        min(e.id) FILTER (WHERE e."eventType" = ${RELEASE_EVENT}
+          AND e."evidenceJson" = jsonb_build_object('reason', ${STALE_RELEASE}::text,
+            'notSentBasis', 'CLAIM_NEVER_REACHED_BROKER_BOUNDARY')) AS stale_release_id,
+        min(e.id) FILTER (WHERE e."eventType" = ${RELEASE_EVENT}
+          AND e."evidenceJson" = jsonb_build_object('reason', ${DEACTIVATION_RELEASE}::text,
+            'notSentBasis', 'CLAIM_NEVER_REACHED_BROKER_BOUNDARY')) AS deactivation_release_id,
         min(e.id) FILTER (WHERE e."eventType" = ${NOT_SENT_EVIDENCE_EVENT}
           AND e."evidenceJson"->>'producer' = ${WITHDRAWAL}
           AND e."evidenceJson"->'workerClaimId' = to_jsonb(w.id)
@@ -291,6 +349,14 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
     CROSS JOIN LATERAL (SELECT (i.status = 'blocked' AND events.not_sent_count = 1
       AND events.c2_not_sent_id IS NOT NULL
       AND (w.id IS NULL OR events.worker_event_id < events.c2_not_sent_id)) AS blocked_with_evidence) c2
+    CROSS JOIN LATERAL (SELECT (i.status = 'failed'
+      AND i."blockReason" = ${STALE_ADMISSION_BLOCK}
+      AND w.id IS NULL AND events.not_sent_count = 1 AND events.stale_not_sent_id IS NOT NULL)
+      AS failed_with_evidence) stale
+    -- These paths cannot have progressed into exposure-bearing lifecycle states.
+    CROSS JOIN LATERAL (SELECT NOT events.other_lifecycle
+      AND NOT EXISTS (SELECT 1 FROM "LiveEntryArmingTermination" l
+        WHERE l."orderIntentId" = i.id AND l.type = 'CONSUMED') AS no_conflict) recovery
     WHERE i.id = ${orderIntentId} AND i."tradingAccountId" = ${tradingAccountId}
       AND i."externalSignalAccountCycleId" IS NOT NULL
   `;
