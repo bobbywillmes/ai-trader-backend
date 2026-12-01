@@ -224,6 +224,21 @@ and `episodes`. Each episode supplies `id`, `code`, `source`, `severity`,
 `status`, `revision`, `lastObservedAt` and `matchBasis`. The existing
 `GET /api/operational-attention/:id` serves details under its own authorization.
 Episodes include active and resolved states, ordered by descending immutable ID.
+Active episodes use current producer details. Resolved episodes use the latest linked
+OA opening, material-change, or escalation event carrying producer details. The event
+must identify the same episode, account, producer and entity references. The same fingerprint
+and relational checks apply in both states. Legacy episodes without sufficient surviving
+producer evidence remain unverified and are omitted. Resolution evidence stays available
+through the OA details endpoint.
+
+An exact historical missing-exposure finding can remain correlated after a claim appears.
+Its episode status describes the recorded lifecycle. Claim presence alone does not determine
+whether the historical finding was resolved, so this endpoint does not compute a stale label.
+
+For larger accounts, existing intent and broker-order indexes are candidates for a future
+split candidate query. Any such change needs to preserve broker-order-only candidates and
+apply the cursor and page limit to the combined, verified results.
+
 `pageSize` defaults to 25 and accepts 1–100. Pass
 `pagination.nextBeforeId` as `beforeId` to continue, or stop when it is null.
 Each page has its own snapshot. Resolution does not reorder episodes, and a refresh

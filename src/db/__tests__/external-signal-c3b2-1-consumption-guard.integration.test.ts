@@ -2321,6 +2321,8 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
   });
 
   it('pages exact episodes across status changes and excludes contextual and cross-claim evidence', async () => {
+    const { acknowledgeOperationalAttention, openOrObserveOperationalAttention, resolveOperationalAttentionAuthoritatively } =
+      await import('../../services/operational-attention.service.js');
     const earlier = await admitted('related-earlier');
     await db.query(`UPDATE "TradingAccount" SET "tradingEnabled"=false,"killSwitchEnabled"=true WHERE id=$1`, [paperId]);
     expect(await svc.worker.processTradingViewOrderIntentForC2(earlier.intentId)).toEqual({ outcome: 'C2_DISPATCH_REFUSED' });
@@ -2330,11 +2332,20 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     await insertMissingOrderDiagnostic(db, earlier.claimId, g.intentId);
     await relatedAttentionFixture(earlier, 'delivery');
     await relatedAttentionFixture(g, 'context');
-    const conflict = await relatedAttentionFixture(g, 'delivery');
-    await svc.prisma.operationalAttention.update({ where: { id: conflict.id }, data: {
-      detailsJson: { orderIntentId: g.intentId, claimId: earlier.claimId },
-      status: 'RESOLVED', activeKey: null, resolvedAt: new Date(), resolutionMethod: 'AUTHORITATIVE', resolutionReason: 'fixture',
-    } });
+    const legacy = await relatedAttentionFixture(g, 'delivery');
+    const claimedIdentity = { orderIntentId: g.intentId, claimId: g.claimId };
+    await resolveOperationalAttentionAuthoritatively({
+      id: legacy.id, expectedRevision: legacy.revision, reason: 'Legacy resolution', evidence: claimedIdentity,
+    });
+    const { attention: conflict } = await openOrObserveOperationalAttention({
+      tradingAccountId: paperId, orderIntentId: g.intentId, code: 'TRADINGVIEW_C2_WORKER_RECOVERY_REQUIRED',
+      source: 'WORKER', fingerprint: legacy.fingerprint, resolutionPolicy: 'AUTHORITATIVE_ONLY',
+      title: 'Conflicting delivery evidence', message: 'Conflicting delivery evidence', severity: 'ERROR',
+      details: { orderIntentId: g.intentId, claimId: earlier.claimId },
+    });
+    await resolveOperationalAttentionAuthoritatively({
+      id: conflict.id, expectedRevision: conflict.revision, reason: 'Conflicting evidence resolved', evidence: claimedIdentity,
+    });
     const empty = await readRelatedAttention(paperId, g.intentId);
     expect(empty.status).toBe(200);
     expect(await empty.json()).toMatchObject({ episodes: [], associationScope: 'VERIFIED_PRODUCERS_ONLY' });
@@ -2344,9 +2355,35 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       fingerprint: randomUUID(), detailsJson: {}, title: 'history', message: 'history',
       severity: 'ERROR', resolutionPolicy: 'AUTHORITATIVE_ONLY', status: 'RESOLVED', resolvedAt: new Date(), resolutionMethod: 'AUTHORITATIVE', resolutionReason: 'fixture',
     })) });
-    const claim = await relatedAttentionFixture(g, 'claim');
-    const intent = await relatedAttentionFixture(g, 'intent');
-    const delivery = await relatedAttentionFixture(g, 'delivery');
+    const { projectReconciliationOperationalAttention } = await import('../../services/reconciliation-operational-attention.service.js');
+    const { observeTradingViewDeliveryUncertaintyForIntent } = await import('../../services/external-signal-delivery-attention.service.js');
+    const project = (findings: Parameters<typeof projectReconciliationOperationalAttention>[0]['findings']) =>
+      projectReconciliationOperationalAttention({ tradingAccountId: paperId, environment: 'PAPER',
+        findings, eventIds: new Map(), runIdentifier: randomUUID() });
+    const finding = { tradingAccountId: paperId, symbol: g.target.symbol, severity: 'warn' as const, message: 'Exposure review' };
+    await project([
+      { ...finding, code: 'entry_exposure_claim_unresolved', entityType: 'entryExposureClaim', entityId: String(g.claimId),
+        details: { orderIntentId: g.intentId } },
+      { ...finding, code: 'entry_exposure_claim_missing', entityType: 'orderIntent', entityId: String(g.intentId) },
+    ]);
+    const claim = await svc.prisma.operationalAttention.findUniqueOrThrow({
+      where: { activeKey: `account:${paperId}|reconciliation:entry_exposure_claim_unresolved|entryExposureClaim:${g.claimId}` },
+    });
+    const intent = await svc.prisma.operationalAttention.findUniqueOrThrow({
+      where: { activeKey: `account:${paperId}|reconciliation:entry_exposure_claim_missing|orderIntent:${g.intentId}` },
+    });
+    await db.query(`INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson") VALUES ($1,'DISPATCH_OUTCOME_RECORDED','{}')`, [g.claimId]);
+    const observeDelivery = async () => {
+      expect(await observeTradingViewDeliveryUncertaintyForIntent(g.intentId)).toBe(true);
+      return svc.prisma.operationalAttention.findUniqueOrThrow({
+        where: { activeKey: `TRADINGVIEW_C2_WORKER_RECOVERY:${g.intentId}` },
+      });
+    };
+    const delivery = await observeDelivery();
+    const active = await readRelatedAttention(paperId, g.intentId);
+    expect(await active.json()).toMatchObject({ episodes: [
+      { id: delivery.id, status: 'OPEN' }, { id: intent.id, status: 'OPEN' }, { id: claim.id, status: 'OPEN' },
+    ] });
     const response = await readRelatedAttention(paperId, g.intentId, '?pageSize=1');
     expect(response.status).toBe(200);
     const page = await response.json() as { observedAt: string; episodes: unknown[]; pagination: { nextBeforeId: number } };
@@ -2356,20 +2393,33 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       matchBasis: 'TRADINGVIEW_DELIVERY_INTENT',
     }]);
     expect(page.pagination.nextBeforeId).toBe(delivery.id);
-    await svc.prisma.operationalAttention.update({ where: { id: claim.id }, data: { status: 'RESOLVED', revision: 2, activeKey: null, resolvedAt: new Date(), resolutionMethod: 'AUTHORITATIVE', resolutionReason: 'fixture' } });
-    await svc.prisma.operationalAttention.update({ where: { id: delivery.id }, data: {
-      status: 'RESOLVED', activeKey: null, resolvedAt: new Date(), resolutionMethod: 'AUTHORITATIVE', resolutionReason: 'fixture',
-    } });
-    await relatedAttentionFixture(g, 'delivery');
+    const acknowledged = await acknowledgeOperationalAttention({ id: delivery.id, expectedRevision: delivery.revision, actorUserId: ownerId });
+    const acknowledgedPage = await readRelatedAttention(paperId, g.intentId, '?pageSize=1');
+    expect(await acknowledgedPage.json()).toMatchObject({ episodes: [{ id: delivery.id, status: 'ACKNOWLEDGED' }] });
+    const resolved = await resolveOperationalAttentionAuthoritatively({
+      id: delivery.id, expectedRevision: acknowledged.revision, reason: 'Authoritative test resolution',
+      evidence: { reconciled: true },
+    });
+    expect(resolved.detailsJson).toEqual({ reconciled: true });
+    await project([]);
+    expect((await svc.prisma.operationalAttention.findUniqueOrThrow({ where: { id: claim.id } })).detailsJson)
+      .toMatchObject({ conditionAbsent: true });
+    const reopened = await observeDelivery();
+    const mixed = await readRelatedAttention(paperId, g.intentId, '?pageSize=2');
+    expect(await mixed.json()).toMatchObject({
+      episodes: [{ id: reopened.id, status: 'OPEN' }, { id: delivery.id, status: 'RESOLVED', revision: resolved.revision }],
+      pagination: { nextBeforeId: delivery.id },
+    });
     const next = await readRelatedAttention(paperId, g.intentId, `?beforeId=${page.pagination.nextBeforeId}`);
     expect(next.status).toBe(200);
     expect(await next.json()).toMatchObject({
       episodes: [
-        { id: intent.id, matchBasis: 'RECONCILIATION_INTENT' },
+        { id: intent.id, matchBasis: 'RECONCILIATION_INTENT', status: 'RESOLVED' },
         { id: claim.id, matchBasis: 'RECONCILIATION_EXPOSURE_CLAIM', status: 'RESOLVED', revision: 2 },
       ],
       pagination: { pageSize: 25, nextBeforeId: null },
     });
+    expect(fetchSpy).not.toHaveBeenCalled();
     for (const query of ['?pageSize=101', '?pageSize=0', '?beforeId=bad', '?pageSize=1&pageSize=2']) {
       expect((await readRelatedAttention(paperId, g.intentId, query)).status).toBe(400);
     }
@@ -2388,17 +2438,29 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
         [g.intentId, randomUUID(), g.clientOrderId, g.target.symbol, g.target.securityId, paperId]);
       const brokerOrderId = order.rows[0].id;
       await db.query('COMMIT');
-      const episode = await svc.prisma.operationalAttention.create({ data: {
-        tradingAccountId: paperId, brokerOrderId, orderIntentId: g.intentId,
-        code: 'HISTORICAL_ENTRY_LIFECYCLE_INCOMPLETE', source: 'RECONCILIATION',
-        fingerprint: `account:${paperId}|historical-entry-lifecycle:brokerOrder:${brokerOrderId}`,
-        detailsJson: { findingCode: 'historical_filled_entry_position_link_missing', brokerOrderRecordId: brokerOrderId, orderIntentId: g.intentId },
-        title: 'historical', message: 'historical', severity: 'WARNING', resolutionPolicy: 'AUTHORITATIVE_ONLY', activeKey: randomUUID(),
-      } });
+      const { projectReconciliationOperationalAttention } = await import('../../services/reconciliation-operational-attention.service.js');
+      const project = (findings: Parameters<typeof projectReconciliationOperationalAttention>[0]['findings']) =>
+        projectReconciliationOperationalAttention({ tradingAccountId: paperId, environment: 'PAPER',
+          findings, eventIds: new Map(), runIdentifier: randomUUID() });
+      await project([{
+        tradingAccountId: paperId, code: 'historical_filled_entry_position_link_missing',
+        attentionCode: 'HISTORICAL_ENTRY_LIFECYCLE_INCOMPLETE', entityType: 'brokerOrder', entityId: String(brokerOrderId),
+        symbol: g.target.symbol, severity: 'warn', message: 'Historical entry lifecycle review',
+        details: { brokerOrderRecordId: brokerOrderId, orderIntentId: g.intentId },
+      }]);
+      const episode = await svc.prisma.operationalAttention.findUniqueOrThrow({
+        where: { activeKey: `account:${paperId}|historical-entry-lifecycle:brokerOrder:${brokerOrderId}` },
+      });
       const response = await readRelatedAttention(paperId, g.intentId);
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
         episodes: [{ id: episode.id, matchBasis: 'RECONCILIATION_BROKER_ORDER' }],
+      });
+      await project([]);
+      const resolved = await readRelatedAttention(paperId, g.intentId);
+      expect(resolved.status).toBe(200);
+      expect(await resolved.json()).toMatchObject({
+        episodes: [{ id: episode.id, matchBasis: 'RECONCILIATION_BROKER_ORDER', status: 'RESOLVED' }],
       });
 
       await db.query('BEGIN');
@@ -2420,6 +2482,8 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       await db.query('ROLLBACK');
       await db.query('BEGIN');
       await db.query("SET LOCAL session_replication_role='replica'");
+      await db.query(`DELETE FROM "OperationalAttentionSystemEvent" WHERE "operationalAttentionId" IN
+        (SELECT id FROM "OperationalAttention" WHERE "orderIntentId"=$1)`, [g.intentId]);
       await db.query(`DELETE FROM "OperationalAttention" WHERE "orderIntentId"=$1`, [g.intentId]);
       await db.query(`DELETE FROM "BrokerOrder" WHERE "orderIntentId"=$1`, [g.intentId]);
       await db.query(`UPDATE "EntryExposureClaim" SET "tradingAccountId"=$1 WHERE id=$2`, [paperId, g.claimId]);

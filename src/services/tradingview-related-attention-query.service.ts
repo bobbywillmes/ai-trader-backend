@@ -39,32 +39,55 @@ export async function listRelatedTradingViewAttention(
           AND b."orderIntentId" = i.id AND b."tradingAccountId" = i."tradingAccountId"
           AND b."securityId" = ac."securityId" AND b.side = 'buy'
           AND b."clientOrderId" = i."clientOrderId"
+        -- Resolution replaces detailsJson. The episode's own audit trail retains opening
+        -- details and any later material change or escalation with producer details.
+        LEFT JOIN LATERAL (
+          SELECT e."payloadJson" AS payload
+          FROM "OperationalAttentionSystemEvent" link
+          JOIN "SystemEvent" e ON e.id = link."systemEventId"
+          WHERE a.status = 'RESOLVED' AND link."operationalAttentionId" = a.id
+            AND ((link."relationKind" = 'OPENED' AND e.type = 'operational_attention.opened')
+              OR (link."relationKind" = 'OBSERVED' AND e.type = 'operational_attention.material_changed')
+              OR (link."relationKind" = 'ESCALATED' AND e.type = 'operational_attention.escalated'))
+            AND e."tradingAccountId" = a."tradingAccountId"
+            AND e."entityType" = 'operationalAttention' AND e."entityId" = a.id::text
+          ORDER BY e.id DESC
+          LIMIT 1
+        ) archived ON true
+        CROSS JOIN LATERAL (SELECT CASE
+          WHEN a.status <> 'RESOLVED' THEN a."detailsJson"
+          WHEN archived.payload @> jsonb_build_object(
+            'operationalAttentionId', a.id, 'tradingAccountId', a."tradingAccountId",
+            'source', a.source, 'code', a.code, 'orderIntentId', a."orderIntentId",
+            'brokerOrderId', a."brokerOrderId", 'trackedPositionId', a."trackedPositionId"
+          ) THEN archived.payload->'details'
+        END AS details) producer
         CROSS JOIN LATERAL (SELECT CASE
           WHEN a.source = ${sources.WORKER} AND a.code = ${codes.TRADINGVIEW_C2_WORKER_RECOVERY_REQUIRED}
             AND a.fingerprint = ${tradingViewDeliveryAttentionKey(orderIntentId)}
             AND a."orderIntentId" = i.id AND a."brokerOrderId" IS NULL AND c.id IS NOT NULL
-            AND a."detailsJson"->'claimId' = to_jsonb(c.id)
-            AND a."detailsJson"->'orderIntentId' = to_jsonb(i.id)
+            AND producer.details->'claimId' = to_jsonb(c.id)
+            AND producer.details->'orderIntentId' = to_jsonb(i.id)
             THEN 'TRADINGVIEW_DELIVERY_INTENT'
           WHEN a.source = ${sources.RECONCILIATION} AND a.code = ${codes.LIFECYCLE_REVIEW_REQUIRED}
             AND a."orderIntentId" = i.id AND a."brokerOrderId" IS NULL
-            AND a."detailsJson"->>'findingCode' = 'entry_exposure_claim_missing'
+            AND producer.details->>'findingCode' = 'entry_exposure_claim_missing'
             AND a.fingerprint = concat('account:', ta.id, '|reconciliation:entry_exposure_claim_missing|orderIntent:', i.id)
             THEN 'RECONCILIATION_INTENT'
           WHEN a.source = ${sources.RECONCILIATION} AND a.code = ${codes.LIFECYCLE_REVIEW_REQUIRED}
             AND a."orderIntentId" = i.id AND a."brokerOrderId" IS NULL AND c.id IS NOT NULL
-            AND a."detailsJson"->>'findingCode' = 'entry_exposure_claim_unresolved'
-            AND a."detailsJson"->'orderIntentId' = to_jsonb(i.id)
+            AND producer.details->>'findingCode' = 'entry_exposure_claim_unresolved'
+            AND producer.details->'orderIntentId' = to_jsonb(i.id)
             AND a.fingerprint = concat('account:', ta.id, '|reconciliation:entry_exposure_claim_unresolved|entryExposureClaim:', c.id)
             THEN 'RECONCILIATION_EXPOSURE_CLAIM'
           WHEN a.source = ${sources.RECONCILIATION} AND b.id IS NOT NULL AND (
             (a.code = ${codes.HISTORICAL_ENTRY_LIFECYCLE_INCOMPLETE}
-              AND a."detailsJson"->>'findingCode' IN (
+              AND producer.details->>'findingCode' IN (
                 'local_order_status_stale_terminal_broker_order', 'historical_filled_entry_position_link_missing')
-              AND a."detailsJson"->'brokerOrderRecordId' = to_jsonb(b.id)
+              AND producer.details->'brokerOrderRecordId' = to_jsonb(b.id)
               AND a.fingerprint = concat('account:', ta.id, '|historical-entry-lifecycle:brokerOrder:', b.id))
             OR (a.code = ${codes.LIFECYCLE_REVIEW_REQUIRED}
-              AND a."detailsJson"->>'findingCode' = 'entry_exposure_claim_missing'
+              AND producer.details->>'findingCode' = 'entry_exposure_claim_missing'
               AND a.fingerprint = concat('account:', ta.id, '|reconciliation:entry_exposure_claim_missing|brokerOrder:', b.id))
           ) THEN 'RECONCILIATION_BROKER_ORDER'
         END AS value) basis
@@ -72,16 +95,16 @@ export async function listRelatedTradingViewAttention(
           AND (a."orderIntentId" = i.id OR b.id IS NOT NULL)
           AND a."trackedPositionId" IS NULL
           AND (a."orderIntentId" IS NULL OR a."orderIntentId" = i.id)
-          AND (NOT (a."detailsJson" ? 'orderIntentId') OR a."detailsJson"->'orderIntentId' = to_jsonb(i.id))
+          AND (NOT (producer.details ? 'orderIntentId') OR producer.details->'orderIntentId' = to_jsonb(i.id))
           -- Producer JSON can corroborate an independently joined identity or veto a conflict.
-          AND (NOT (a."detailsJson" ? 'tradingAccountId') OR a."detailsJson"->'tradingAccountId' = to_jsonb(ta.id))
-          AND (NOT (a."detailsJson" ? 'accountCycleId') OR a."detailsJson"->'accountCycleId' = to_jsonb(ac.id))
-          AND (NOT (a."detailsJson" ? 'sourceCycleId') OR a."detailsJson"->'sourceCycleId' = to_jsonb(sc.id))
-          AND (NOT (a."detailsJson" ? 'claimId') OR a."detailsJson"->'claimId' = to_jsonb(c.id))
-          AND (NOT (a."detailsJson" ? 'workerClaimId') OR EXISTS (
+          AND (NOT (producer.details ? 'tradingAccountId') OR producer.details->'tradingAccountId' = to_jsonb(ta.id))
+          AND (NOT (producer.details ? 'accountCycleId') OR producer.details->'accountCycleId' = to_jsonb(ac.id))
+          AND (NOT (producer.details ? 'sourceCycleId') OR producer.details->'sourceCycleId' = to_jsonb(sc.id))
+          AND (NOT (producer.details ? 'claimId') OR producer.details->'claimId' = to_jsonb(c.id))
+          AND (NOT (producer.details ? 'workerClaimId') OR EXISTS (
             SELECT 1 FROM "ExternalSignalBrokerWorkerClaim" detail_worker
             WHERE detail_worker."orderIntentId" = i.id
-              AND a."detailsJson"->'workerClaimId' = to_jsonb(detail_worker.id)
+              AND producer.details->'workerClaimId' = to_jsonb(detail_worker.id)
           ))
           AND basis.value IS NOT NULL
           AND (${beforeId}::integer IS NULL OR a.id < ${beforeId}::integer)
