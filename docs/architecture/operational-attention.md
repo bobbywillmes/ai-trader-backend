@@ -189,3 +189,52 @@ remaining broker exposure and broker quantity verification remain deferred.
 ## Corrective actions
 
 Exit-verification quantity episodes may expose a read-only remaining-exposure preview. Only a System Owner may confirm it, and authoritative resolution still requires zero broker exposure plus complete attributed lifecycle closure. See [Remaining Broker Exposure Close](remaining-broker-exposure-close.md).
+
+## Related TradingView PAPER entry episodes
+
+`GET /api/operational-attention/trading-accounts/:tradingAccountId/order-intents/:orderIntentId/related`
+uses the existing admin key or bearer-session credentials. It requires both
+`tradingAccount.read` and `operationalAttention.read`, plus membership in
+the path account for non-owners. Bearer validation skips the session activity
+update. Responses carry `Cache-Control: no-store`. Missing or invalid credentials
+return 401, denied permissions or membership return 403, invalid parameters return
+400, and a missing, out-of-scope or inconsistent entry graph returns 404.
+Authentication, membership and database faults return a sanitized 500.
+
+The entry must be an account-owned TradingView PAPER BUY with reciprocal
+account-cycle linkage. The read checks the frozen assignment, subscription and
+source-cycle security, plus the account and security of any linked exposure claim
+and the identity of any related worker claim. One PostgreSQL SELECT in a read-only
+transaction observes the entry graph and OA page together. The page uses the database
+statement timestamp, a 500 ms lock timeout and a 2.5 second statement timeout.
+
+The episode source, code and exact producer fingerprint must agree with the producer's
+scope. Foreign or contradictory links are excluded.
+
+| Match basis | Required producer evidence |
+| --- | --- |
+| `TRADINGVIEW_DELIVERY_INTENT` | WORKER TradingView delivery episode with the selected intent FK and the exact persisted exposure claim corroborating the producer's claim and intent fields. |
+| `RECONCILIATION_INTENT` | RECONCILIATION missing-exposure finding explicitly scoped to the selected OrderIntent. |
+| `RECONCILIATION_BROKER_ORDER` | RECONCILIATION historical entry lifecycle or missing-exposure finding scoped to a BUY BrokerOrder whose account, intent, security and client order identity agree. |
+| `RECONCILIATION_EXPOSURE_CLAIM` | RECONCILIATION unresolved-exposure finding scoped to the selected intent's exact persisted claim, with its contextual intent identity corroborated. |
+
+The response includes `tradingAccountId`, `orderIntentId`, `observedAt`,
+`authority: OBSERVATION_ONLY`, `associationScope: VERIFIED_PRODUCERS_ONLY`,
+and `episodes`. Each episode supplies `id`, `code`, `source`, `severity`,
+`status`, `revision`, `lastObservedAt` and `matchBasis`. The existing
+`GET /api/operational-attention/:id` serves details under its own authorization.
+Episodes include active and resolved states, ordered by descending immutable ID.
+`pageSize` defaults to 25 and accepts 1–100. Pass
+`pagination.nextBeforeId` as `beforeId` to continue, or stop when it is null.
+Each page has its own snapshot. Resolution does not reorder episodes, and a refresh
+from the first page picks up newly observed episodes above the current cursor.
+
+An empty page means this read found no verified episodes in its requested ID range.
+Unsupported and conflicting associations are omitted without counts. Position-scoped
+findings, account worker health, shared symbols and shared source cycles provide no
+entry identity. The recovery API owns the missing-local-order diagnostic, its
+cross-claim attribution and its independent observation time. The OA query reads
+neither diagnostic events nor recovery decisions. Future UI integration must display
+the two observation times independently and use OA status and last-observed time
+directly. Recovery terminality conveys no OA resolution and revision is an OA
+lifecycle token. This route provides no lifecycle action.

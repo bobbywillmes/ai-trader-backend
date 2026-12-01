@@ -49,6 +49,7 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
   const localFetch = globalThis.fetch;
   let recoveryServer: Server;
   let recoveryUrl: string;
+  let attentionUrl: string;
   const adminKey = randomUUID();
 
   async function insertMissingOrderDiagnostic(client: Client, claimId: number, intentId: number, malformed = false) {
@@ -484,6 +485,7 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     ({ paperId, ownerId } = fx);
     vi.stubEnv('AI_TRADER_ADMIN_API_KEY', adminKey);
     const app = express();
+    app.use('/api/operational-attention', (await import('../../routes/operational-attention.routes.js')).default);
     app.use('/api/order-intents', (await import('../../routes/order-intents.routes.js')).default);
     app.use((await import('../../middleware/error-handler.js')).errorHandler);
     recoveryServer = app.listen(0, '127.0.0.1');
@@ -491,6 +493,7 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     const address = recoveryServer.address();
     if (!address || typeof address === 'string') throw new Error('Recovery API has no TCP address');
     recoveryUrl = `http://127.0.0.1:${address.port}/api/order-intents/trading-accounts`;
+    attentionUrl = `http://127.0.0.1:${address.port}/api/operational-attention/trading-accounts`;
     svc = {
       authority: await import('../../services/external-signal-execution-authority.service.js'),
       enforcement: await import('../../services/assignment-market-policy-enforcement-authorization.service.js'),
@@ -2239,4 +2242,206 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       expect(await claimReleased(g.claimId)).toBe(false);
     }, 180_000);
   });
+
+  function readRelatedAttention(account: number, intent: number, query = '', headers: Record<string, string> = { 'ai-trader-api-key': adminKey }) {
+    return localFetch(`${attentionUrl}/${account}/order-intents/${intent}/related${query}`, { headers });
+  }
+
+  async function relatedAttentionFixture(g: Pick<Ready, 'intentId' | 'claimId'>, variant: 'delivery' | 'claim' | 'intent' | 'context') {
+    const variants = {
+      delivery: ['TRADINGVIEW_C2_WORKER_RECOVERY_REQUIRED', 'WORKER', `TRADINGVIEW_C2_WORKER_RECOVERY:${g.intentId}`,
+        { claimId: g.claimId, orderIntentId: g.intentId }],
+      claim: ['LIFECYCLE_REVIEW_REQUIRED', 'RECONCILIATION', `account:${paperId}|reconciliation:entry_exposure_claim_unresolved|entryExposureClaim:${g.claimId}`,
+        { findingCode: 'entry_exposure_claim_unresolved', orderIntentId: g.intentId }],
+      intent: ['LIFECYCLE_REVIEW_REQUIRED', 'RECONCILIATION', `account:${paperId}|reconciliation:entry_exposure_claim_missing|orderIntent:${g.intentId}`,
+        { findingCode: 'entry_exposure_claim_missing' }],
+      context: ['LIFECYCLE_REVIEW_REQUIRED', 'RECONCILIATION', `account:${paperId}|reconciliation:position_attribution_missing|trackedPosition:1`,
+        { findingCode: 'position_attribution_missing', orderIntentId: g.intentId }],
+    } as const;
+    const [code, source, fingerprint, detailsJson] = variants[variant];
+    return svc.prisma.operationalAttention.create({ data: {
+      tradingAccountId: paperId, orderIntentId: g.intentId, code, source, fingerprint, activeKey: fingerprint, detailsJson,
+      title: variant, message: variant, severity: 'ERROR', resolutionPolicy: 'AUTHORITATIVE_ONLY',
+    } });
+  }
+
+  it('requires both permissions and path membership using read-only bearer authentication', async () => {
+    const g = await ready('related-attention-auth', { decision: false });
+    const episode = await relatedAttentionFixture(g, 'delivery');
+    async function bearerFor(platformRole: 'SYSTEM_OWNER' | 'OPERATOR' | 'ACCOUNT_USER', member: boolean) {
+      const user = await svc.prisma.user.create({ data: { email: `${randomUUID()}@test`, platformRole } });
+      if (member) await svc.prisma.tradingAccountMembership.create({ data: { tradingAccountId: paperId, userId: user.id } });
+      const token = randomUUID();
+      const session = await svc.prisma.userSession.create({ data: {
+        userId: user.id, tokenHash: createHash('sha256').update(token).digest('hex'), expiresAt: new Date(Date.now() + 60_000),
+      } });
+      return { headers: { authorization: `Bearer ${token}` }, session };
+    }
+
+    for (const headers of [{}, { authorization: 'Bearer invalid' }]) {
+      expect((await readRelatedAttention(paperId, g.intentId, '', headers)).status).toBe(401);
+    }
+    for (const [role, member] of [['OPERATOR', false], ['ACCOUNT_USER', true]] as const) {
+      expect((await readRelatedAttention(paperId, g.intentId, '', (await bearerFor(role, member)).headers)).status).toBe(403);
+    }
+    const before = await fenceNow(g.intentId);
+    for (const [role, member] of [['OPERATOR', true], ['SYSTEM_OWNER', false]] as const) {
+      const { headers, session } = await bearerFor(role, member);
+      const response = await readRelatedAttention(paperId, g.intentId, '', headers);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toMatchObject({
+        tradingAccountId: paperId, orderIntentId: g.intentId, authority: 'OBSERVATION_ONLY',
+        episodes: [{ id: episode.id, matchBasis: 'TRADINGVIEW_DELIVERY_INTENT' }],
+      });
+      expect(await svc.prisma.userSession.findUnique({ where: { id: session.id } })).toEqual(session);
+    }
+    expect((await readRelatedAttention(2_147_483_647, g.intentId)).status).toBe(404);
+    expect((await readRelatedAttention(paperId, 2_147_483_647)).status).toBe(404);
+    const legacy = await svc.prisma.orderIntent.create({ data: {
+      tradingAccountId: paperId, source: 'legacy', symbol: g.target.symbol, side: 'sell',
+      orderType: 'market', timeInForce: 'day', rawRequestJson: {},
+    } });
+    expect((await readRelatedAttention(paperId, legacy.id)).status).toBe(404);
+    const operator = await bearerFor('OPERATOR', true);
+    for (const delegate of [svc.prisma.userSession, svc.prisma.tradingAccountMembership]) {
+      const unavailable = vi.spyOn(delegate, 'findUnique').mockRejectedValueOnce(new Error('private database details'));
+      try {
+        const failure = await readRelatedAttention(paperId, g.intentId, '', operator.headers);
+        expect(failure.status).toBe(500);
+        expect(await failure.json()).toMatchObject({ message: 'Related Operational Attention is unavailable.' });
+        expect(unavailable).toHaveBeenCalledTimes(1);
+      } finally {
+        unavailable.mockRestore();
+      }
+    }
+    expect(await fenceNow(g.intentId)).toBe(before);
+    expect(await svc.prisma.operationalAttention.findUnique({ where: { id: episode.id } })).toEqual(episode);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('pages exact episodes across status changes and excludes contextual and cross-claim evidence', async () => {
+    const earlier = await admitted('related-earlier');
+    await db.query(`UPDATE "TradingAccount" SET "tradingEnabled"=false,"killSwitchEnabled"=true WHERE id=$1`, [paperId]);
+    expect(await svc.worker.processTradingViewOrderIntentForC2(earlier.intentId)).toEqual({ outcome: 'C2_DISPATCH_REFUSED' });
+    await restoreAccount();
+    const g = await admitted('related-pages', { prior: earlier });
+    await fx.workerClaim(g);
+    await insertMissingOrderDiagnostic(db, earlier.claimId, g.intentId);
+    await relatedAttentionFixture(earlier, 'delivery');
+    await relatedAttentionFixture(g, 'context');
+    const conflict = await relatedAttentionFixture(g, 'delivery');
+    await svc.prisma.operationalAttention.update({ where: { id: conflict.id }, data: {
+      detailsJson: { orderIntentId: g.intentId, claimId: earlier.claimId },
+      status: 'RESOLVED', activeKey: null, resolvedAt: new Date(), resolutionMethod: 'AUTHORITATIVE', resolutionReason: 'fixture',
+    } });
+    const empty = await readRelatedAttention(paperId, g.intentId);
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toMatchObject({ episodes: [], associationScope: 'VERIFIED_PRODUCERS_ONLY' });
+
+    await svc.prisma.operationalAttention.createMany({ data: Array.from({ length: 105 }, () => ({
+      tradingAccountId: paperId, orderIntentId: g.intentId, code: 'UNSUPPORTED', source: 'WORKER',
+      fingerprint: randomUUID(), detailsJson: {}, title: 'history', message: 'history',
+      severity: 'ERROR', resolutionPolicy: 'AUTHORITATIVE_ONLY', status: 'RESOLVED', resolvedAt: new Date(), resolutionMethod: 'AUTHORITATIVE', resolutionReason: 'fixture',
+    })) });
+    const claim = await relatedAttentionFixture(g, 'claim');
+    const intent = await relatedAttentionFixture(g, 'intent');
+    const delivery = await relatedAttentionFixture(g, 'delivery');
+    const response = await readRelatedAttention(paperId, g.intentId, '?pageSize=1');
+    expect(response.status).toBe(200);
+    const page = await response.json() as { observedAt: string; episodes: unknown[]; pagination: { nextBeforeId: number } };
+    expect(page.episodes).toEqual([{
+      id: delivery.id, code: delivery.code, source: delivery.source, severity: delivery.severity,
+      status: delivery.status, revision: delivery.revision, lastObservedAt: delivery.lastObservedAt.toISOString(),
+      matchBasis: 'TRADINGVIEW_DELIVERY_INTENT',
+    }]);
+    expect(page.pagination.nextBeforeId).toBe(delivery.id);
+    await svc.prisma.operationalAttention.update({ where: { id: claim.id }, data: { status: 'RESOLVED', revision: 2, activeKey: null, resolvedAt: new Date(), resolutionMethod: 'AUTHORITATIVE', resolutionReason: 'fixture' } });
+    await svc.prisma.operationalAttention.update({ where: { id: delivery.id }, data: {
+      status: 'RESOLVED', activeKey: null, resolvedAt: new Date(), resolutionMethod: 'AUTHORITATIVE', resolutionReason: 'fixture',
+    } });
+    await relatedAttentionFixture(g, 'delivery');
+    const next = await readRelatedAttention(paperId, g.intentId, `?beforeId=${page.pagination.nextBeforeId}`);
+    expect(next.status).toBe(200);
+    expect(await next.json()).toMatchObject({
+      episodes: [
+        { id: intent.id, matchBasis: 'RECONCILIATION_INTENT' },
+        { id: claim.id, matchBasis: 'RECONCILIATION_EXPOSURE_CLAIM', status: 'RESOLVED', revision: 2 },
+      ],
+      pagination: { pageSize: 25, nextBeforeId: null },
+    });
+    for (const query of ['?pageSize=101', '?pageSize=0', '?beforeId=bad', '?pageSize=1&pageSize=2']) {
+      expect((await readRelatedAttention(paperId, g.intentId, query)).status).toBe(400);
+    }
+  });
+
+  it('requires a broker order on the exact account and entry and rejects conflicting graph identity', async () => {
+    const g = await ready('related-broker', { decision: false });
+    const other = await ready('related-broker-other', { decision: false });
+    await db.query('BEGIN');
+    try {
+      // Simulate legacy or malformed evidence in this disposable database without changing quarantine.
+      await db.query("SET LOCAL session_replication_role='replica'");
+      const order = await db.query(`INSERT INTO "BrokerOrder" ("orderIntentId","broker","brokerOrderId",
+        "clientOrderId","symbol","side","status","rawBrokerJson","securityId","tradingAccountId","updatedAt")
+        VALUES ($1,'alpaca',$2,$3,$4,'buy','filled','{}',$5,$6,now()) RETURNING id`,
+        [g.intentId, randomUUID(), g.clientOrderId, g.target.symbol, g.target.securityId, paperId]);
+      const brokerOrderId = order.rows[0].id;
+      await db.query('COMMIT');
+      const episode = await svc.prisma.operationalAttention.create({ data: {
+        tradingAccountId: paperId, brokerOrderId, orderIntentId: g.intentId,
+        code: 'HISTORICAL_ENTRY_LIFECYCLE_INCOMPLETE', source: 'RECONCILIATION',
+        fingerprint: `account:${paperId}|historical-entry-lifecycle:brokerOrder:${brokerOrderId}`,
+        detailsJson: { findingCode: 'historical_filled_entry_position_link_missing', brokerOrderRecordId: brokerOrderId, orderIntentId: g.intentId },
+        title: 'historical', message: 'historical', severity: 'WARNING', resolutionPolicy: 'AUTHORITATIVE_ONLY', activeKey: randomUUID(),
+      } });
+      const response = await readRelatedAttention(paperId, g.intentId);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        episodes: [{ id: episode.id, matchBasis: 'RECONCILIATION_BROKER_ORDER' }],
+      });
+
+      await db.query('BEGIN');
+      await db.query("SET LOCAL session_replication_role='replica'");
+      await db.query(`UPDATE "BrokerOrder" SET "tradingAccountId"=2147483647 WHERE id=$1`, [brokerOrderId]);
+      await db.query('COMMIT');
+      const foreign = await readRelatedAttention(paperId, g.intentId);
+      expect(foreign.status).toBe(200);
+      expect(await foreign.json()).toMatchObject({ episodes: [] });
+
+      await db.query('BEGIN');
+      await db.query("SET LOCAL session_replication_role='replica'");
+      await db.query(`UPDATE "EntryExposureClaim" SET "tradingAccountId"=2147483647 WHERE id=$1`, [g.claimId]);
+      await db.query(`UPDATE "ExternalSignalBrokerWorkerClaim" SET "accountCycleId"=$1 WHERE id=$2`, [g.accountCycleId + 1_000_000, other.workerClaimId]);
+      await db.query('COMMIT');
+      expect((await readRelatedAttention(paperId, g.intentId)).status).toBe(404);
+      expect((await readRelatedAttention(paperId, other.intentId)).status).toBe(404);
+    } finally {
+      await db.query('ROLLBACK');
+      await db.query('BEGIN');
+      await db.query("SET LOCAL session_replication_role='replica'");
+      await db.query(`DELETE FROM "OperationalAttention" WHERE "orderIntentId"=$1`, [g.intentId]);
+      await db.query(`DELETE FROM "BrokerOrder" WHERE "orderIntentId"=$1`, [g.intentId]);
+      await db.query(`UPDATE "EntryExposureClaim" SET "tradingAccountId"=$1 WHERE id=$2`, [paperId, g.claimId]);
+      await db.query(`UPDATE "ExternalSignalBrokerWorkerClaim" SET "accountCycleId"=$1 WHERE id=$2`, [other.accountCycleId, other.workerClaimId]);
+      await db.query('COMMIT');
+    }
+  });
+
+  it('returns a sanitized failure when Operational Attention is locked', async () => {
+    const g = await ready('related-lock-timeout', { decision: false });
+    await db.query('BEGIN');
+    try {
+      await db.query('LOCK TABLE "OperationalAttention" IN ACCESS EXCLUSIVE MODE');
+      const response = await readRelatedAttention(paperId, g.intentId);
+      expect(response.status).toBe(500);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toMatchObject({ message: 'Related Operational Attention is unavailable.' });
+    } finally {
+      await db.query('ROLLBACK');
+    }
+    expect((await readRelatedAttention(paperId, g.intentId)).status).toBe(200);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
 });

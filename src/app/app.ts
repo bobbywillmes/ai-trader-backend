@@ -104,7 +104,7 @@ export function createApp(options: { beforeBusinessRoutes?: RequestHandler[] } =
   app.use('/api/system-status', requireAdminAccess, systemStatusRoutes);
   app.use('/api/system-events', requireAdminAccess, systemEventsRoutes);
   app.use('/api/reconciliation', requireAdminAccess, reconciliationRoutes);
-  app.use('/api/operational-attention', requireAdminAccess, operationalAttentionRoutes);
+  app.use('/api/operational-attention', operationalAttentionRoutes);
   app.use('/api/account', requireAdminAccess, accountRoutes);
   app.use('/api/account-snapshots', requireAdminAccess, accountSnapshotsRoutes);
   app.use('/api/broker-activities', requireAdminAccess, brokerActivitiesRoutes);

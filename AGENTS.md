@@ -762,3 +762,8 @@ When `graphify-out/graph.json` exists, use the local code graph for broad archit
 7. Do not rebuild or update the graph unless explicitly asked.
 
 If the graph does not exist, use normal repository exploration. Do not install or configure Graphify unless explicitly asked.
+
+Phase C3C.1B.2B.2B.3B.2 adds a read-only, account-authorized related OA endpoint for
+marked TradingView PAPER BUY intents. Producer-specific fingerprints require
+relational corroboration. Missing-local-order diagnostic events belong to the
+independent recovery read. See docs/architecture/operational-attention.md.
