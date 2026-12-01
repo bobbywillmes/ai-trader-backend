@@ -820,16 +820,51 @@ time and interpret `ACTIVE_AUTHORIZATION` as a historical pair or permission
 observed before its effective deadline. Current risk, kill-switch, and Market
 Intelligence requirements are outside this read contract.
 
+### Missing local broker order observation
+
+`submitted_order_sync` selects eligible intents for one account and reads their
+local BrokerOrder relations. When a selected intent has no local BrokerOrder,
+the worker calls `recordMissingLocalBrokerOrderDiagnostic` with the intent ID,
+client order ID and observed sync-eligible status. The writer looks up the
+claim by unique OrderIntent ID and skips missing and already released claims.
+The event is stored in `EntryExposureClaimEvent`, identified by its integer
+primary key and `SUBMITTED_ORDER_LOCAL_BROKER_ORDER_MISSING` event type. The
+required claim foreign key supplies the account-scoped association. The
+database-default `createdAt` is the event timestamp. The JSON records numeric
+`orderIntentId`, nullable `clientOrderId`, `intentStatus`,
+`reconciliationRequired: true` and `executionAuthority: NONE`. The separate
+claim `lastDiagnosedAt` can advance on deduplicated observations.
+
+The writer compares the latest event of the same type by ID and suppresses
+identical payloads. This is a best-effort check with no uniqueness constraint
+for diagnostic payloads. Changed payloads and concurrent appends can produce
+multiple rows. The event schema permits arbitrary JSON, so the read verifies
+the production payload and requires the protocol-specific columns to be empty.
+
+The recovery GET exposes `missingLocalBrokerOrder` from the same evidence
+SELECT. Its `events` and `unattributedEvents` each contain event ID and UTC
+creation timestamp, in ascending event-ID order. At least one exact event
+yields `DIAGNOSTIC_OBSERVED`, even with additional malformed candidates.
+`UNKNOWN` indicates an unverifiable claim or only unattributable candidates.
+`NO_DIAGNOSTIC_OBSERVED` requires a verified exact claim and zero candidates.
+The query scopes events to the selected account and intent's claim, including
+after release. It checks the cycle's exact entry intent, account and security,
+without searching by symbol, client ID, or a newer cycle. Malformed candidates
+on that claim expose event identity and timestamp only.
+
+This observation describes a historical missing local relationship. Delivery,
+non-delivery and current reconciliation status require independent evidence.
+The classification and reason code retain their existing precedence.
+
 - **L1.** Before Operational Attention automation relies on producer-specific release
   labels, review the shared release writer and its immutable claim audit. Persist
   and verify explicit producer identity and the prior status relevant to each
   guarded transition, with the proof committed alongside the release. Existing
   rows without that proof need an explicit historical handling rule. The reason
   and basis currently distinguish observations for display.
-- **L2.** Before any Operational Attention suppression or resolution, review
-  `SUBMITTED_ORDER_LOCAL_BROKER_ORDER_MISSING` in the claim evidence classifier
-  and the intended reconciliation workflow. Recovery classification currently
-  tolerates this diagnostic. Automation must explicitly preserve or hand off
+- **L2.** Before any Operational Attention suppression or resolution, establish
+  authoritative evidence of reconciliation for the exact diagnostic and review
+  its relationship to the Operational Attention episode. Automation must explicitly preserve or hand off
   the missing-broker-order reconciliation work until authoritative evidence
   resolves it, even when the recovery classification is terminal. This endpoint
   preserves the accepted classification and grants no permission to send, retry,

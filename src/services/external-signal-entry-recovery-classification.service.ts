@@ -5,6 +5,7 @@ import {
   ADAPTER_INVOCATION_STARTED_EVENT, blockReasonCarriesDeliveryUncertainty, DISPATCH_OUTCOME_EVENT_TYPES,
   NOT_SENT_EVIDENCE_EVENT, WORKER_CLAIMED_EVENT,
 } from './entry-delivery-evidence.service.js';
+import { SUBMITTED_ORDER_SYNC_INTENT_STATUSES } from './submitted-order-sync-selection.service.js';
 
 const WITHDRAWAL = 'TRADINGVIEW_C3C_WITHDRAWAL';
 const RELEASE_EVENT = 'RELEASED_NO_BROKER_EXPOSURE';
@@ -13,6 +14,10 @@ const SWEEP_RELEASE = 'TERMINAL_INTENT_VERIFIED_NEVER_SUBMITTED';
 const STALE_RELEASE = 'STALE_ADMISSION_NEVER_SUBMITTED';
 const STALE_ADMISSION_BLOCK = 'STALE_ADMISSION_NEVER_DISPATCHED: the admission did not complete and its intent never became executable; it was not requeued and a new entry requires a new admission decision.';
 const DEACTIVATION_RELEASE = 'ACCOUNT_DEACTIVATED_BEFORE_SUBMISSION';
+const MISSING_LOCAL_BROKER_ORDER = 'SUBMITTED_ORDER_LOCAL_BROKER_ORDER_MISSING';
+
+type DiagnosticEvent = { eventId: number; createdAt: string };
+type DiagnosticCandidate = DiagnosticEvent & { attributable: boolean };
 
 type Evidence = {
   observedAt: Date;
@@ -54,6 +59,8 @@ type Evidence = {
   recoveryRelease: 'C2_TERMINAL_SWEEP_RELEASE' | 'STALE_ADMISSION_RECOVERY_RELEASE'
     | 'STALE_ADMISSION_TERMINAL_SWEEP_RELEASE' | 'ACCOUNT_DEACTIVATION_RELEASE' | null;
   staleReleasePending: boolean;
+  diagnosticClaimValid: boolean;
+  diagnosticCandidates: DiagnosticCandidate[];
 };
 
 function classify(e: Evidence) {
@@ -119,6 +126,13 @@ export async function classifyTradingViewEntryRecovery(
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   if (!e) return null;
   const [classification, reasonCode] = classify(e);
+  const events: DiagnosticEvent[] = [];
+  const unattributedEvents: DiagnosticEvent[] = [];
+  for (const { eventId, createdAt, attributable } of e.diagnosticCandidates) {
+    (attributable ? events : unattributedEvents).push({ eventId, createdAt });
+  }
+  const diagnosticState = events.length ? 'DIAGNOSTIC_OBSERVED'
+    : !e.diagnosticClaimValid || unattributedEvents.length ? 'UNKNOWN' : 'NO_DIAGNOSTIC_OBSERVED';
   return {
     tradingAccountId, orderIntentId, classification, reasonCode, observedAt: e.observedAt,
     accountCycleId: e.accountCycleId, sourceCycleId: e.sourceCycleId, exposureClaimId: e.exposureClaimId,
@@ -126,6 +140,7 @@ export async function classifyTradingViewEntryRecovery(
     marketPolicyConsumptionId: e.marketPolicyConsumptionId, marketPolicyDecisionId: e.decisionId,
     permissionId: e.permissionId, resolutionId: e.resolutionId, resolutionOutcome: e.outcome,
     effectiveDeadlineAt: e.effectiveDeadlineAt,
+    missingLocalBrokerOrder: { state: diagnosticState, events, unattributedEvents },
     withdrawalSignals: { deadlineExpired: e.expired === true, authorizationRevoked: e.revoked, exitAccepted: e.exitAccepted },
   };
 }
@@ -133,6 +148,7 @@ export async function classifyTradingViewEntryRecovery(
 function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
   return Prisma.sql`
     SELECT statement_timestamp() AS "observedAt", o."sourceCycleId",
+      diagnostic_claim.valid AS "diagnosticClaimValid", diagnostics.candidates AS "diagnosticCandidates",
       i."externalSignalAccountCycleId" AS "accountCycleId", c.id AS "exposureClaimId", w.id AS "workerClaimId",
       tv.id AS "tradingViewConsumptionId", mi.id AS "marketPolicyConsumptionId", d.id AS "decisionId",
       p.id AS "permissionId", r.id AS "resolutionId", r.outcome::text,
@@ -259,6 +275,31 @@ function evidenceQuery(tradingAccountId: number, orderIntentId: number) {
     LEFT JOIN "MarketPolicyBrokerDispatchDecision" d ON d.id = mi."decisionId"
     LEFT JOIN "ExternalSignalBrokerSendPermission" p ON p."orderIntentId" = i.id
     LEFT JOIN "ExternalSignalBrokerSendResolution" r ON r."orderIntentId" = i.id
+    CROSS JOIN LATERAL (SELECT COALESCE(c.id IS NOT NULL
+      AND c."tradingAccountId" = i."tradingAccountId"
+      AND ac."tradingAccountId" = i."tradingAccountId"
+      AND ac."entryOrderIntentId" = i.id AND c."securityId" = ac."securityId", false) AS valid) diagnostic_claim
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'eventId', e.id, 'createdAt', to_char(e."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'attributable', COALESCE(diagnostic_claim.valid
+          AND e."evidenceJson" = jsonb_build_object(
+            'orderIntentId', i.id, 'clientOrderId', i."clientOrderId",
+            'intentStatus', e."evidenceJson"->'intentStatus',
+            'reconciliationRequired', true, 'executionAuthority', 'NONE')
+          AND e."evidenceJson"->>'intentStatus' IN (${Prisma.join(SUBMITTED_ORDER_SYNC_INTENT_STATUSES)})
+          AND e."externalSignalOrderIntentId" IS NULL
+          AND e."externalSignalTradingAccountId" IS NULL
+          AND e."externalSignalClientOrderId" IS NULL
+          AND e."externalSignalBrokerProtocol" IS NULL
+          AND e."externalSignalBrokerSendPermissionId" IS NULL
+          AND e."externalSignalBrokerSendResolutionId" IS NULL
+          AND e."preAdapterFenceVersion" IS NULL, false)
+      ) ORDER BY e.id), '[]'::jsonb) AS candidates
+      FROM "EntryExposureClaimEvent" e
+      WHERE e."claimId" = c.id AND c."tradingAccountId" = i."tradingAccountId"
+        AND e."eventType" = ${MISSING_LOCAL_BROKER_ORDER}
+    ) diagnostics
     CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM "Signal" x
       WHERE x."externalSignalTradeCycleId" = o."sourceCycleId" AND x.event = 'EXIT_LONG') AS accepted) cycle_exit
     CROSS JOIN LATERAL (SELECT CASE WHEN tv.id IS NOT NULL AND d."dispatchExpiresAt" IS NOT NULL

@@ -51,6 +51,18 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
   let recoveryUrl: string;
   const adminKey = randomUUID();
 
+  async function insertMissingOrderDiagnostic(client: Client, claimId: number, intentId: number, malformed = false) {
+    const result = await client.query<{ eventId: number; createdAt: string }>(`
+      INSERT INTO "EntryExposureClaimEvent" ("claimId", "eventType", "evidenceJson")
+      SELECT $1, 'SUBMITTED_ORDER_LOCAL_BROKER_ORDER_MISSING', CASE WHEN $3::boolean THEN '{}'::jsonb
+        ELSE jsonb_build_object('orderIntentId', i.id, 'clientOrderId', i."clientOrderId",
+          'intentStatus', 'submitted', 'reconciliationRequired', true, 'executionAuthority', 'NONE') END
+      FROM "OrderIntent" i WHERE i.id = $2
+      RETURNING id AS "eventId", to_char("createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt"
+    `, [claimId, intentId, malformed]);
+    return result.rows[0]!;
+  }
+
   function readRecovery(accountId: number | string, intentId: number, headers: Record<string, string> = { 'ai-trader-api-key': adminKey }) {
     return localFetch(`${recoveryUrl}/${accountId}/${intentId}/tradingview-recovery?tradingAccountId=2147483647`, { headers });
   }
@@ -65,13 +77,13 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     expect(response.status).toBe(200);
     const {
       tradingAccountId, orderIntentId, classification, reasonCode, observedAt,
-      effectiveDeadlineAt, resolutionOutcome, withdrawalSignals, ...evidence
+      effectiveDeadlineAt, resolutionOutcome, withdrawalSignals, missingLocalBrokerOrder, ...evidence
     } = result;
     const body = await response.json() as { observedAt: string };
     expect(body).toEqual({
       tradingAccountId, orderIntentId, classification, reasonCode,
       observedAt: expect.any(String), effectiveDeadlineAt: effectiveDeadlineAt?.toISOString() ?? null,
-      resolutionOutcome, withdrawalSignals, evidence, authority: 'OBSERVATION_ONLY',
+      resolutionOutcome, withdrawalSignals, missingLocalBrokerOrder, evidence, authority: 'OBSERVATION_ONLY',
     });
     expect(Date.parse(body.observedAt)).toBeGreaterThanOrEqual(observedAt.getTime());
   }
@@ -191,6 +203,7 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
 
     it.each([false, true])('classifies a real terminal sweep after an interrupted C2 refusal (preclaim=%s)', async preclaim => {
       const g = await admitted('f1-sweep');
+      const diagnostic = await insertMissingOrderDiagnostic(db, g.claimId, g.intentId);
       if (preclaim) await db.query(`UPDATE "TradingAccount" SET "tradingEnabled"=false,"killSwitchEnabled"=true WHERE id=$1`, [paperId]);
       try {
         await interruptAudit(g.claimId, async () => {
@@ -205,6 +218,7 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       expect(await recoverTerminalEntryClaimsForAccount(paperId)).toMatchObject({ attempted: expect.arrayContaining([g.claimId]) });
       expect(await classify(g.intentId)).toMatchObject({
         ...recovered('C2_TERMINAL_SWEEP_RELEASE'), workerClaimId: preclaim ? null : expect.any(Number),
+        missingLocalBrokerOrder: { state: 'DIAGNOSTIC_OBSERVED', events: [diagnostic], unattributedEvents: [] },
       });
       if (preclaim) {
         const newer = await admitted('f1-newer-same-symbol', { prior: g });
@@ -281,16 +295,30 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       expect(await svc.worker.processTradingViewOrderIntentForC2(g.intentId)).toEqual({ outcome: 'C2_DISPATCH_REFUSED' });
       await restoreAccount();
       const newer = await admitted('r2-newer-same-symbol', { prior: g });
+      const newerEvent = await insertMissingOrderDiagnostic(db, newer.claimId, newer.intentId);
       const snapshot = async () => (await db.query(`SELECT to_jsonb(i) AS intent, to_jsonb(c) AS claim, to_jsonb(ac) AS cycle, f.version,
         (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM "EntryExposureClaimEvent" e WHERE e."claimId"=c.id) AS events
         FROM "OrderIntent" i JOIN "EntryExposureClaim" c ON c."orderIntentId"=i.id
         JOIN "ExternalSignalTradeCycleAccount" ac ON ac.id=i."externalSignalAccountCycleId"
         JOIN "ExternalSignalDispatchFence" f ON f."orderIntentId"=i.id WHERE i.id=$1`, [g.intentId])).rows;
       const before = await snapshot();
-      expect(await classify(g.intentId)).toMatchObject({ ...terminal, workerClaimId: null, accountCycleId: g.accountCycleId });
-      expect(await classify(newer.intentId)).toMatchObject({ ...pending, accountCycleId: newer.accountCycleId });
-      expect(await classify(g.intentId, paperId + 1)).toBeNull();
+      expect(await classify(g.intentId)).toMatchObject({ ...terminal, workerClaimId: null, accountCycleId: g.accountCycleId,
+        missingLocalBrokerOrder: { state: 'NO_DIAGNOSTIC_OBSERVED', events: [], unattributedEvents: [] } });
       expect(await snapshot()).toEqual(before);
+      const malformed = await insertMissingOrderDiagnostic(db, g.claimId, g.intentId, true);
+      const wrongIntent = await insertMissingOrderDiagnostic(db, g.claimId, newer.intentId);
+      expect(await classify(g.intentId)).toMatchObject({ ...terminal,
+        missingLocalBrokerOrder: { state: 'UNKNOWN', events: [], unattributedEvents: [malformed, wrongIntent] } });
+      const first = await insertMissingOrderDiagnostic(db, g.claimId, g.intentId);
+      const second = await insertMissingOrderDiagnostic(db, g.claimId, g.intentId);
+      expect(await classify(g.intentId)).toMatchObject({ ...terminal,
+        missingLocalBrokerOrder: { state: 'DIAGNOSTIC_OBSERVED', events: [first, second], unattributedEvents: [malformed, wrongIntent] } });
+      expect(await classify(newer.intentId)).toMatchObject({ ...pending, accountCycleId: newer.accountCycleId,
+        missingLocalBrokerOrder: { state: 'DIAGNOSTIC_OBSERVED', events: [newerEvent], unattributedEvents: [] } });
+      expect(await classify(g.intentId, paperId + 1)).toBeNull();
+      const withDiagnostics = await snapshot();
+      await classify(g.intentId);
+      expect(await snapshot()).toEqual(withDiagnostics);
     });
 
     it('reads claimed dispatch-unavailable refusal and stale claim recovery from the C2 services', async () => {
@@ -529,11 +557,21 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     expect((await readRecovery(`${paperId}junk`, g.intentId, bearer)).status).toBe(400);
     await svc.prisma.tradingAccountMembership.create({ data: { tradingAccountId: paperId, userId: user.id } });
     expect((await readRecovery(paperId, 2_147_483_647, bearer)).status).toBe(404);
+    const diagnostic = await insertMissingOrderDiagnostic(db, g.claimId, g.intentId);
+    const attentionSnapshot = async () => (await db.query(`
+      SELECT (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM "OperationalAttention" a) AS attention,
+        (SELECT jsonb_agg(to_jsonb(e) ORDER BY e."operationalAttentionId", e."systemEventId")
+          FROM "OperationalAttentionSystemEvent" e) AS links
+    `)).rows;
+    const attentionBefore = await attentionSnapshot();
     const fence = await fenceNow(g.intentId);
     const response = await readRecovery(paperId, g.intentId, bearer);
     expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toMatchObject({ tradingAccountId: paperId, orderIntentId: g.intentId,
-      classification: 'UNRESOLVED', authority: 'OBSERVATION_ONLY' });
+      classification: 'UNRESOLVED', authority: 'OBSERVATION_ONLY',
+      missingLocalBrokerOrder: { state: 'DIAGNOSTIC_OBSERVED', events: [diagnostic], unattributedEvents: [] } });
+    expect(await attentionSnapshot()).toEqual(attentionBefore);
     expect(await svc.prisma.userSession.findUnique({ where: { id: session.id } })).toEqual(session);
     expect(await fenceNow(g.intentId)).toBe(fence);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -884,13 +922,19 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
           (source,symbol,side,"orderType","timeInForce",status,"clientOrderId","rawRequestJson","tradingAccountId","createdAt","updatedAt")
           VALUES ('manual',$1,'buy','market','day','received',$2,'{}',$3,now(),now()) RETURNING id`,
         [g.target.symbol, `legacy-${randomUUID()}`, foreign])).rows[0].id;
+        const foreignClaim = await svc.prisma.entryExposureClaim.create({ data: {
+          tradingAccountId: foreign, securityId: g.target.securityId, orderIntentId: legacy,
+          ownerKey: `order-intent:${legacy}`,
+        } });
+        await insertMissingOrderDiagnostic(db, foreignClaim.id, g.intentId);
         expect(await classify({ ...g, intentId: legacy }, foreign)).toBeNull();
         expect(await classify(g, foreign)).toBeNull();
         await db.query(`INSERT INTO "BrokerOrder" ("orderIntentId","tradingAccountId",broker,"brokerOrderId","clientOrderId",
           symbol,side,status,"rawBrokerJson","updatedAt","securityId")
           VALUES ($1,$2,'alpaca',$3,$4,$5,'buy','accepted','{}',now(),$6)`,
         [legacy, foreign, randomUUID(), g.clientOrderId, g.target.symbol, g.target.securityId]);
-        expect(await classify(g)).toMatchObject({ classification: 'ACTIVE_AUTHORIZATION' });
+        expect(await classify(g)).toMatchObject({ classification: 'ACTIVE_AUTHORIZATION',
+          missingLocalBrokerOrder: { state: 'NO_DIAGNOSTIC_OBSERVED', events: [], unattributedEvents: [] } });
         await quarantineOff(() => db.query(`INSERT INTO "BrokerActivity"
           ("tradingAccountId","orderIntentId",broker,mode,"activityId","activityType","rawBrokerJson","updatedAt")
           VALUES ($1,$2,'alpaca','paper',$3,'FILL','{}',now())`, [foreign, g.intentId, randomUUID()]));
@@ -1298,6 +1342,36 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       }
       expect(fetchSpy).not.toHaveBeenCalled();
     }, 120_000);
+
+    it('observes an armed intent diagnostic only after the diagnostic commits', async () => {
+      const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
+      const g = await ready('armed-diagnostic-snapshot', { decision: false });
+      await svc.worker.finalizeTradingViewDispatch(g.intentId);
+      await insertSendPermission(g.intentId, await fenceNow(g.intentId));
+      const armed = await transactionA(g, 'resolution-first');
+      const writer = await connect();
+      try {
+        await writer.query('BEGIN');
+        const diagnostic = await insertMissingOrderDiagnostic(writer, g.claimId, g.intentId);
+        const before = await classifyTradingViewEntryRecovery(paperId, g.intentId);
+        expect(before).toMatchObject({
+          classification: 'ARMED_POTENTIAL_DELIVERY', reasonCode: 'MATCHING_CONSUMPTION_AND_ADAPTER_MARKER',
+          resolutionId: armed.resolutionId,
+          missingLocalBrokerOrder: { state: 'NO_DIAGNOSTIC_OBSERVED', events: [], unattributedEvents: [] },
+        });
+        await writer.query('COMMIT');
+        const after = await classifyTradingViewEntryRecovery(paperId, g.intentId);
+        expect(after).toEqual({
+          ...before, observedAt: expect.any(Date),
+          missingLocalBrokerOrder: { state: 'DIAGNOSTIC_OBSERVED', events: [diagnostic], unattributedEvents: [] },
+        });
+        await expectRecoveryProjection(g.intentId, paperId, after);
+      } finally {
+        await writer.query('ROLLBACK').catch(() => undefined);
+        await writer.end();
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
 
     it('classifies committed evidence when new database sessions default to SERIALIZABLE', async () => {
       const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');

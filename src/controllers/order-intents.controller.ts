@@ -175,6 +175,7 @@ export async function orderIntentTradingViewRecoveryController(req: Request, res
     observedAt: result.observedAt,
     effectiveDeadlineAt: result.effectiveDeadlineAt,
     resolutionOutcome: result.resolutionOutcome,
+    missingLocalBrokerOrder: result.missingLocalBrokerOrder,
     withdrawalSignals: {
       deadlineExpired: result.withdrawalSignals.deadlineExpired,
       authorizationRevoked: result.withdrawalSignals.authorizationRevoked,

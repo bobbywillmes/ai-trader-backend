@@ -59,6 +59,11 @@ export type TradingViewRecovery = {
   observedAt: string;
   effectiveDeadlineAt: string | null;
   resolutionOutcome: 'CONSUMED' | 'WITHDRAWN_NEVER_SENT' | null;
+  missingLocalBrokerOrder: {
+    state: 'DIAGNOSTIC_OBSERVED' | 'NO_DIAGNOSTIC_OBSERVED' | 'UNKNOWN';
+    events: { eventId: number; createdAt: string }[];
+    unattributedEvents: { eventId: number; createdAt: string }[];
+  };
   withdrawalSignals: { deadlineExpired: boolean; authorizationRevoked: boolean; exitAccepted: boolean };
   evidence: Record<keyof typeof recoveryEvidenceLabels, number | null> & { accountCycleId: number };
   authority: 'OBSERVATION_ONLY';
@@ -72,15 +77,24 @@ function timestamp(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
 }
 
+function diagnosticEvents(value: unknown): boolean {
+  return Array.isArray(value) && value.every(event =>
+    record(event) && Number.isInteger(event.eventId) && timestamp(event.createdAt));
+}
+
 export function isTradingViewRecovery(value: unknown): value is TradingViewRecovery {
   if (!record(value)) return false;
   const { classification, reasonCode, resolutionOutcome, withdrawalSignals, evidence } = value;
+  const diagnostic = value.missingLocalBrokerOrder;
   return Number.isInteger(value.tradingAccountId) && Number.isInteger(value.orderIntentId)
     && value.authority === 'OBSERVATION_ONLY'
     && typeof classification === 'string' && Object.hasOwn(recoveryClassifications, classification)
     && typeof reasonCode === 'string' && Object.hasOwn(recoveryReasons, reasonCode)
     && timestamp(value.observedAt) && (value.effectiveDeadlineAt === null || timestamp(value.effectiveDeadlineAt))
     && (resolutionOutcome === null || resolutionOutcome === 'CONSUMED' || resolutionOutcome === 'WITHDRAWN_NEVER_SENT')
+    && record(diagnostic)
+    && (diagnostic.state === 'DIAGNOSTIC_OBSERVED' || diagnostic.state === 'NO_DIAGNOSTIC_OBSERVED' || diagnostic.state === 'UNKNOWN')
+    && diagnosticEvents(diagnostic.events) && diagnosticEvents(diagnostic.unattributedEvents)
     && record(withdrawalSignals) && typeof withdrawalSignals.deadlineExpired === 'boolean'
     && typeof withdrawalSignals.authorizationRevoked === 'boolean' && typeof withdrawalSignals.exitAccepted === 'boolean'
     && record(evidence) && Number.isInteger(evidence.accountCycleId)

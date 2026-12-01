@@ -450,6 +450,12 @@ and grants no execution or recovery authority. Preserve L1 and L2 as prerequisit
 for any Operational Attention automation. See
 `docs/architecture/tradingview-paper-execution-authority.md`.
 
+Phase 4A.2C3C.1B.2B.2B.3B.1 adds an independent missing local BrokerOrder
+observation to that same snapshot. Exact account, intent and exposure-claim
+evidence determines attribution. Keep historical event IDs and timestamps
+after terminal recovery, preserve ambiguous evidence, and keep this observation
+independent of recovery classification and Operational Attention lifecycle.
+
 Phase 2E associates ENTRY_LONG routes with independently evaluated, immutable
 `SIGNAL_ROUTE_MARKET_ELIGIBILITY_V1` attempts. These append-only attempts link exact
 Phase 2D decisions without changing SignalEvaluation gates or outcomes. Failures are
