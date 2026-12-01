@@ -34,6 +34,33 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('TradingView recovery evidence', () => {
   it.each([
+    ['DIAGNOSTIC_OBSERVED', /historical missing local BrokerOrder.*does not establish current reconciliation disposition or broker-side absence/, 7, 6],
+    ['NO_DIAGNOSTIC_OBSERVED', /No matching diagnostic was found in this exact evidence observation/, 0, 0],
+    ['UNKNOWN', /Diagnostic attribution could not be established/, 0, 2],
+  ] as const)('displays the independent %s diagnostic with bounded event evidence', async (state, description, attributed, unattributed) => {
+    const events = (count: number, start: number) => Array.from({ length: count }, (_, index) => ({
+      eventId: start + index, createdAt: '2026-11-04T10:09:00.000Z',
+    }));
+    fetchMock.mockResolvedValueOnce(response({
+      missingLocalBrokerOrder: { state, events: events(attributed, 10), unattributedEvents: events(unattributed, 20) },
+    }));
+    render(section());
+    const diagnostic = within(await screen.findByRole('region', { name: 'Missing local BrokerOrder diagnostic' }));
+    expect(diagnostic.getByText(description)).toBeTruthy();
+    expect(diagnostic.getByText(`Attributed events · ${attributed}`)).toBeTruthy();
+    if (unattributed) {
+      expect(diagnostic.getByText(`Unattributed evidence · ${unattributed}`)).toBeTruthy();
+      expect(diagnostic.getByText(/Event #20/)).toBeTruthy();
+    }
+    if (attributed > 5) {
+      expect(diagnostic.getByText(/Event #10/)).toBeTruthy();
+      expect(diagnostic.queryByText(/Event #15|Event #25/)).toBeNull();
+      expect(diagnostic.getByText(/2 additional records omitted/)).toBeTruthy();
+      expect(diagnostic.getByText(/1 additional records omitted/)).toBeTruthy();
+    }
+  });
+
+  it.each([
     ['INCONSISTENT_EVIDENCE', 'ORIGIN_GRAPH_MISMATCH', /conflicting or incomplete/, /frozen origin records/],
     ['ARMED_POTENTIAL_DELIVERY', 'MATCHING_CONSUMPTION_AND_ADAPTER_MARKER', /Broker delivery may have occurred.*Absence.*does not prove non-delivery/, /adapter-invocation marker/],
     ['DEFINITIVELY_WITHDRAWN', 'MATCHING_ATOMIC_WITHDRAWAL_EVIDENCE', /atomic never-sent withdrawal protocol completed/, /lifecycle and audit evidence/],

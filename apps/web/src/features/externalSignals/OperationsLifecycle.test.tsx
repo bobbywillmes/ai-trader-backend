@@ -11,6 +11,7 @@ vi.mock('../../lib/api', async importOriginal => ({
   ...await importOriginal<typeof import('../../lib/api')>(), apiRequest: mocks.request,
 }));
 import { OperationsTab } from './OperationsTab';
+import { ApiError } from '../../lib/api';
 
 const meta = (total = 0, returned = Math.min(total, 100)) => ({ returned, total, truncated: returned < total });
 type Overrides = { lifecycle?: Partial<AccountCycleLifecycle['lifecycle']>; readiness?: Partial<AccountCycleLifecycle['readiness']>; evidence?: Partial<AccountCycleLifecycle['evidence']>; recovery?: Partial<AccountCycleLifecycle['recovery']> };
@@ -51,6 +52,7 @@ function cycleWith(accounts: ReturnType<typeof account>[], lifecycle: ExecutionL
 const envelope = (accountCycles: AccountCycleLifecycle[], sourceLifecycle: { stage: string; reasonCode: string } = { stage: 'ACCOUNT_LIFECYCLES_PROJECTED', reasonCode: 'SEE_ACCOUNT_CYCLES' }) => ({ observedAt: '2026-11-04T10:10:00Z', readinessMayChangeAfterObservation: true, capabilities: { finalizationScheduling: 'HARD_DISABLED_PRE_C3C', brokerPost: 'UNAVAILABLE_PRE_C3C', tradingViewSellExecution: 'UNAVAILABLE', tradingViewLiveExecution: 'UNAVAILABLE' }, sourceLifecycle, accountCycles }) as ExecutionLifecycle;
 
 let client: QueryClient, detail: unknown, detailError = false, calls: Array<[string, { method?: string } | undefined]> = [];
+let attentionDenied: boolean, recoveryUnavailable: boolean;
 const listResult = (cycles: unknown[]) => ({ cycles, summary: { shadowOnly: true, totalCycles: cycles.length, unresolvedExitObligations: 0, work: {}, stalledLeases: 0, evaluatedAt: '2026-11-04T00:00:00Z' }, pagination: { page: 1, pageSize: 25, total: cycles.length, totalPages: 1 } });
 function mount(initial = '/?section=operations') { client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); return render(<MantineProvider><QueryClientProvider client={client}><MemoryRouter initialEntries={[initial]}><OperationsTab token="owner" /></MemoryRouter></QueryClientProvider></MantineProvider>); }
 const open = async () => { fireEvent.click(await screen.findByRole('button', { name: 'Inspect' })); await screen.findByText('Execution lifecycle'); };
@@ -67,12 +69,22 @@ function mutatePath(root: Record<string, unknown>, path: Array<string | number>,
   }
 }
 beforeEach(() => {
-  vi.clearAllMocks(); detailError = false; calls = [];
+  vi.clearAllMocks(); detailError = false; attentionDenied = false; recoveryUnavailable = false; calls = [];
   mocks.request.mockImplementation(async (path: string, options?: { method?: string }) => {
     calls.push([path, options]);
     if (path.endsWith('/execution-rollouts')) return { activeExecutionGenerationId: null, executionEpochAt: null, rolloutStateVersion: 1, generations: [], activationEvents: [] };
     if (path.endsWith('/broker-dispatch-state')) return { state: { version: 1, activeRolloutGenerationId: null, activatedAt: null }, activationEvents: [] };
     if (path.includes('/entry-execution-authorizations')) return { authorizations: [] };
+    if (path === '/api/operational-attention/trading-accounts/120/order-intents/70/related') {
+      if (attentionDenied) throw new ApiError(403, 'Forbidden', null);
+      return {
+        tradingAccountId: 120, orderIntentId: 70, authority: 'OBSERVATION_ONLY', associationScope: 'VERIFIED_PRODUCERS_ONLY',
+        observedAt: '2026-11-04T10:12:00Z', pagination: { pageSize: 25, nextBeforeId: null },
+        episodes: [{ id: 49, code: 'LIFECYCLE_REVIEW_REQUIRED', source: 'RECONCILIATION', severity: 'WARNING',
+          status: 'RESOLVED', revision: 2, lastObservedAt: '2026-11-04T10:07:00Z', matchBasis: 'RECONCILIATION_INTENT' }],
+      };
+    }
+    if (recoveryUnavailable && path.endsWith('/tradingview-recovery')) throw new ApiError(500, 'Unavailable', null);
     if (path === '/api/order-intents/trading-accounts/120/70/tradingview-recovery') return {
       tradingAccountId: 120, orderIntentId: 70, authority: 'OBSERVATION_ONLY',
       missingLocalBrokerOrder: { state: 'NO_DIAGNOSTIC_OBSERVED', events: [], unattributedEvents: [] },
@@ -313,6 +325,10 @@ describe('Operations execution lifecycle UI', () => {
     await within(screen.getByTestId('lifecycle-20')).findByText('DEFINITIVELY_WITHDRAWN');
     expect(mocks.request).toHaveBeenCalledWith('/api/order-intents/trading-accounts/120/70/tradingview-recovery',
       expect.objectContaining({ token: 'owner', cache: 'no-store' }));
+    expect(mocks.request).toHaveBeenCalledWith('/api/operational-attention/trading-accounts/120/order-intents/70/related',
+      expect.objectContaining({ token: 'owner', cache: 'no-store' }));
+    expect((await screen.findByRole('link', { name: 'View episode #49' })).getAttribute('href'))
+      .toBe('/operational-attention?account=120&status=all&attention=49');
     expect(screen.getByText('Authorization committed')).toBeTruthy();
     const warning = screen.getByTestId('authoritative-reconciliation-warning');
     expect(warning.textContent).toMatch(/Unresolved authoritative-only attention: 2/);
@@ -325,18 +341,42 @@ describe('Operations execution lifecycle UI', () => {
     expect(within(warning).queryAllByRole('button')).toHaveLength(0);
   });
 
-  it('skips recovery for missing intents and out-of-scope account cycles', async () => {
+  it.each([
+    [true, false, 'Related Operational Attention access denied', 'DEFINITIVELY_WITHDRAWN'],
+    [false, true, 'TradingView recovery evidence unavailable', 'Resolved — historical association'],
+  ] as const)('isolates reads with attention denied %s and recovery unavailable %s', async (deny, unavailable, failure, success) => {
+    attentionDenied = deny;
+    recoveryUnavailable = unavailable;
+    detail = cycleWith([account(20)], envelope([lifecycleFor(20, {
+      readiness: { scope: 'PAPER_BUY' },
+      evidence: { orderIntent: intent('blocked'), exposure: heldClaim('UNRESOLVED') },
+    })]));
+    mount();
+    await screen.findByRole('button', { name: 'Inspect' });
+    expect(calls.some(([path]) => path.endsWith('/related') || path.endsWith('/tradingview-recovery'))).toBe(false);
+    await open();
+    await screen.findByText(failure);
+    await screen.findByText(success);
+    expect(calls.filter(([, options]) => options?.method && options.method !== 'GET')).toEqual([]);
+    expect(calls.some(([path]) => /alpaca/i.test(path))).toBe(false);
+  });
+
+  it('skips both observations for legacy, out-of-scope and LIVE account cycles', async () => {
     const live = account(22);
     live.tradingAccount.environment = 'LIVE';
-    detail = cycleWith([account(20), account(21), live], envelope([
+    const mismatched = account(23);
+    mismatched.tradingAccount.id = 99;
+    detail = cycleWith([account(20), account(21, 'Paper SELL'), live, mismatched], envelope([
       lifecycleFor(20),
       lifecycleFor(21, { readiness: { scope: 'OUT_OF_SCOPE' }, evidence: { orderIntent: intent('blocked', 71) } }),
       lifecycleFor(22, { readiness: { scope: 'PAPER_BUY' }, evidence: { orderIntent: intent('blocked', 72) } }),
+      lifecycleFor(23, { readiness: { scope: 'PAPER_BUY' }, evidence: { orderIntent: intent('blocked', 73) } }),
     ]));
     mount(); await open();
     await screen.findByTestId('lifecycle-22');
     expect(screen.queryByRole('region', { name: 'TradingView entry recovery' })).toBeNull();
-    expect(calls.some(([path]) => path.endsWith('/tradingview-recovery'))).toBe(false);
+    expect(screen.queryByRole('region', { name: 'Related Operational Attention' })).toBeNull();
+    expect(calls.some(([path]) => path.endsWith('/tradingview-recovery') || path.endsWith('/related'))).toBe(false);
   });
 
   it('more than 100 evidence records show truncation notices and stay collapsed by default', async () => {

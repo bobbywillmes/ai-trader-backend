@@ -13,6 +13,14 @@ const withdrawalLabels = {
   exitAccepted: 'Accepted EXIT',
 } as const;
 
+const diagnosticDescriptions = {
+  DIAGNOSTIC_OBSERVED: 'A historical missing local BrokerOrder diagnostic was observed. This observation does not establish current reconciliation disposition or broker-side absence.',
+  NO_DIAGNOSTIC_OBSERVED: 'No matching diagnostic was found in this exact evidence observation. Reconciliation disposition requires separate evidence.',
+  UNKNOWN: 'Diagnostic attribution could not be established. Diagnostic presence and reconciliation disposition remain uncertain.',
+} as const;
+
+const diagnosticDisplayLimit = 5;
+
 type RecoveryResult = { data: TradingViewRecovery } | { error: unknown };
 
 export function TradingViewRecoverySection({ accountId, intentId, token }: {
@@ -79,6 +87,7 @@ function RecoveryEvidence({ evidence }: { evidence: TradingViewRecovery }) {
     {effectiveDeadlineAt && <Text size="xs">Effective deadline <time dateTime={effectiveDeadlineAt}>{effectiveDeadlineAt}</time></Text>}
     {resolutionOutcome && <Text size="xs">Send resolution {resolutionOutcome}</Text>}
     {observations.length > 0 && <Text size="xs">Withdrawal observations · {observations.join(' · ')}</Text>}
+    <MissingLocalBrokerOrder diagnostic={evidence.missingLocalBrokerOrder} />
     <details>
       <summary>Recovery evidence identifiers</summary>
       {(Object.keys(recoveryEvidenceLabels) as Array<keyof typeof recoveryEvidenceLabels>).map(key => (
@@ -86,4 +95,28 @@ function RecoveryEvidence({ evidence }: { evidence: TradingViewRecovery }) {
       ))}
     </details>
   </>;
+}
+
+function MissingLocalBrokerOrder({ diagnostic }: { diagnostic: TradingViewRecovery['missingLocalBrokerOrder'] }) {
+  return <Stack gap={4} component="section" aria-label="Missing local BrokerOrder diagnostic">
+    <Text component="h5" fw={600} size="sm">Missing local BrokerOrder diagnostic</Text>
+    <Text size="xs">{diagnosticDescriptions[diagnostic.state]}</Text>
+    <DiagnosticEvents label="Attributed events" events={diagnostic.events} />
+    {diagnostic.unattributedEvents.length > 0 &&
+      <DiagnosticEvents label="Unattributed evidence" events={diagnostic.unattributedEvents} />}
+  </Stack>;
+}
+
+function DiagnosticEvents({ label, events }: {
+  label: string;
+  events: TradingViewRecovery['missingLocalBrokerOrder']['events'];
+}) {
+  const hiddenCount = events.length - diagnosticDisplayLimit;
+  return <Stack gap={2}>
+    <Text size="xs">{label} · {events.length}</Text>
+    {events.slice(0, diagnosticDisplayLimit).map(event => <Text key={event.eventId} size="xs" style={{ overflowWrap: 'anywhere' }}>
+      Event #{event.eventId} · <time dateTime={event.createdAt}>{event.createdAt}</time>
+    </Text>)}
+    {hiddenCount > 0 && <Text size="xs" c="dimmed">{hiddenCount} additional records omitted from this display.</Text>}
+  </Stack>;
 }

@@ -1,7 +1,22 @@
 import { apiRequest, getApiUrl } from "../../lib/api";
 import { isTradingViewRecovery } from "./tradingViewRecovery";
+import { isRelatedAttentionPage } from "./tradingViewRelatedAttention";
 import type { CreateBinding, CreateSource, ListResult, OperationsResult, Resources, Section, Source, UpdateBinding, UpdateSource, Revision, AuthorityMode } from "./types";
 const root = "/api/external-signal-admin";
+export async function getRelatedTradingViewAttention(
+  accountId: number, intentId: number, token: string, beforeId: number | null, signal: AbortSignal,
+) {
+  const query = beforeId === null ? '' : `?beforeId=${beforeId}`;
+  const result = await apiRequest<unknown>(
+    `/api/operational-attention/trading-accounts/${accountId}/order-intents/${intentId}/related${query}`,
+    { token, signal, cache: 'no-store' },
+  );
+  signal.throwIfAborted();
+  if (!isRelatedAttentionPage(result, accountId, intentId, beforeId)) {
+    throw new Error('Invalid related Operational Attention response.');
+  }
+  return result;
+}
 export async function getTradingViewRecovery(accountId: number, intentId: number, token: string, signal: AbortSignal) {
   const result = await apiRequest<unknown>(
     `/api/order-intents/trading-accounts/${accountId}/${intentId}/tradingview-recovery`,

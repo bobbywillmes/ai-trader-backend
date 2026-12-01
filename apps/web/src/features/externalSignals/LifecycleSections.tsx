@@ -4,6 +4,7 @@ import { stamp } from './presentation';
 import { absence, matchLifecycles, parseExecutionLifecycle, stageColor, stageLabel, truncationNotice } from './lifecycle';
 import type { AccountCycleLifecycle, ExecutionLifecycle, OperationsCycle, TruncationMetadata } from './types';
 import { TradingViewRecoverySection } from './TradingViewRecoverySection';
+import { RelatedAttentionSection } from './RelatedAttentionSection';
 
 type AccountCycle = OperationsCycle['accountCycles'][number];
 const show = (value: unknown, fallback = 'none') => value === null || value === undefined || value === '' ? fallback : String(value);
@@ -94,12 +95,15 @@ function AccountLifecycle({ item, account, token }: { item: AccountCycleLifecycl
     <Recovery item={item} account={account} />
     {token && e.orderIntent && r.scope === 'PAPER_BUY' && account.tradingAccount.environment === 'PAPER'
       && account.tradingAccountId === account.tradingAccount.id &&
-      <TradingViewRecoverySection
-        key={JSON.stringify([account.tradingAccountId, e.orderIntent.id, e.orderIntent.status, e.orderIntent.updatedAt])}
-        accountId={account.tradingAccountId}
-        intentId={e.orderIntent.id}
-        token={token}
-      />}
+      <>
+        <TradingViewRecoverySection
+          key={JSON.stringify([account.tradingAccountId, e.orderIntent.id, e.orderIntent.status, e.orderIntent.updatedAt])}
+          accountId={account.tradingAccountId}
+          intentId={e.orderIntent.id}
+          token={token}
+        />
+        <RelatedAttentionSection accountId={account.tradingAccountId} intentId={e.orderIntent.id} token={token} />
+      </>}
     <Ladder item={item} hasIntent={hasIntent} />
     <Disclosure title="Identity" summary={e.orderIntent ? `Intent #${e.orderIntent.id}` : 'No marked intent'}>
       <Line label="Account">{account.tradingAccount.displayName} ({account.tradingAccount.environment})</Line>
