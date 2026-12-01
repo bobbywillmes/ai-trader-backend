@@ -75,6 +75,7 @@ beforeEach(() => {
     if (path.includes('/entry-execution-authorizations')) return { authorizations: [] };
     if (path === '/api/order-intents/trading-accounts/120/70/tradingview-recovery') return {
       tradingAccountId: 120, orderIntentId: 70, authority: 'OBSERVATION_ONLY',
+      missingLocalBrokerOrder: { state: 'NO_DIAGNOSTIC_OBSERVED', events: [], unattributedEvents: [] },
       classification: 'DEFINITIVELY_WITHDRAWN', reasonCode: 'MATCHING_ATOMIC_WITHDRAWAL_EVIDENCE',
       observedAt: '2026-11-04T10:11:00Z', effectiveDeadlineAt: '2026-11-04T10:05:00Z',
       resolutionOutcome: 'WITHDRAWN_NEVER_SENT',
