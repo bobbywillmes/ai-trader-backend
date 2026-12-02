@@ -37,7 +37,7 @@ import {
   ACCOUNT_WORKFLOW_LOCK_FAMILIES,
   withTradingAccountWorkflowLock,
 } from './trading-account-workflow-lock.service.js';
-import { releaseUnsubmittedEntryExposureClaim } from './entry-exposure-claim.service.js';
+import { lockEntryExposureForIntent, releaseUnsubmittedEntryExposureClaim } from './entry-exposure-claim.service.js';
 
 const LEGACY_DEFAULT_TRADING_ACCOUNT = {
   broker: TradingBroker.ALPACA,
@@ -543,6 +543,7 @@ export async function deactivateTradingAccountForAdmin(
         });
         let blockedEntryCount = 0;
         for (const entry of blockableEntries) {
+          await lockEntryExposureForIntent(tx, entry.id);
           const transitioned = await tx.orderIntent.updateMany({
             where: { id: entry.id, tradingAccountId: id, status: 'pending', side: 'buy' },
             data: { status: 'blocked', blockReason: `Trading account deactivated: ${input.reason}` },

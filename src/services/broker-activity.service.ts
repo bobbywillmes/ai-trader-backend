@@ -12,7 +12,7 @@ import {
   resolveDefaultTradingAccountId,
   TRADING_ACCOUNT_SUMMARY_SELECT,
 } from './trading-account.service.js';
-import { transitionEntryExposureClaim } from './entry-exposure-claim.service.js';
+import { lockEntryExposureForIntent, transitionEntryExposureClaim } from './entry-exposure-claim.service.js';
 
 type SyncBrokerActivitiesInput = {
   activityType?: string;
@@ -70,22 +70,11 @@ async function terminalizeImportedFullFill(args: {
     return;
   }
 
+  const order = args.linkedBrokerOrder;
+  const isBuy = order.side?.toLowerCase() === 'buy';
   await prisma.$transaction(async (tx) => {
-    await tx.brokerOrder.updateMany({
-      where: {
-        id: args.linkedBrokerOrder!.id,
-        tradingAccountId: args.tradingAccountId,
-        status: {
-          notIn: ['filled', 'canceled', 'cancelled', 'expired', 'rejected', 'replaced'],
-        },
-      },
-      data: {
-        status: 'filled',
-        ...(args.trackedPositionId !== null && {
-          trackedPositionId: args.trackedPositionId,
-        }),
-      },
-    });
+    if (isBuy) await lockEntryExposureForIntent(tx, order.orderIntentId);
+    await tx.$queryRaw`SELECT id FROM "OrderIntent" WHERE id = ${order.orderIntentId} FOR NO KEY UPDATE`;
     await tx.orderIntent.updateMany({
       where: {
         id: args.linkedBrokerOrder!.orderIntentId,
@@ -101,7 +90,7 @@ async function terminalizeImportedFullFill(args: {
         }),
       },
     });
-    if (args.linkedBrokerOrder!.side?.toLowerCase() === 'buy') {
+    if (isBuy) {
       await transitionEntryExposureClaim({
         orderIntentId: args.linkedBrokerOrder!.orderIntentId,
         status: args.trackedPositionId === null ? 'FILLED_AWAITING_POSITION' : 'POSITION_OPEN',
@@ -110,6 +99,21 @@ async function terminalizeImportedFullFill(args: {
         db: tx,
       }).catch(() => undefined);
     }
+    await tx.brokerOrder.updateMany({
+      where: {
+        id: order.id,
+        tradingAccountId: args.tradingAccountId,
+        status: {
+          notIn: ['filled', 'canceled', 'cancelled', 'expired', 'rejected', 'replaced'],
+        },
+      },
+      data: {
+        status: 'filled',
+        ...(args.trackedPositionId !== null && {
+          trackedPositionId: args.trackedPositionId,
+        }),
+      },
+    });
     if (args.trackedPositionId !== null) {
       await tx.brokerActivity.updateMany({
         where: {

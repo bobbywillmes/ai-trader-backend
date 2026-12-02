@@ -39,6 +39,37 @@ materialization attaches the claim; delayed order observations cannot downgrade
 `RELEASED` is terminal. Repeated unchanged observations do not append events.
 Broker timeouts retain ownership.
 
+### Position ownership and lock order
+
+| Path | Locks held together, in acquisition order |
+| --- | --- |
+| Entry admission and final dispatch | Applicable rollout and authority rows → account and catalog identity → account/Security exposure advisory lock → existing intent and claim, where applicable → dependent evidence. |
+| Admission failure cleanup | Exposure advisory lock → conditional intent failure → claim release → release event. A failed release rolls back the intent mutation and logs an explicit recovery obligation while the caller receives the original admission error. |
+| Position creation and later legacy attachment | Account, assignment, subscription, and Security key-share locks → exposure advisory lock → authoritative open-position recheck or existing-position lock → intent → claim → broker order, activity, and decision ownership writes. |
+| Account deactivation and LIVE disarming | Account update lock → assignment changes → each affected exposure advisory lock → its intent → claim and release evidence. The account lock serializes changes to trading authority and conflicts with position tracking before the tracker acquires exposure. |
+| Broker activity full-fill terminalization | For BUY, exposure advisory lock → intent → claim transition → broker order and activity updates. Standalone worker observations commit intent, claim, and evidence writes separately. |
+| Reconciliation | Account-scoped lifecycle workflow where applicable. Verified closed-position release acquires the exposure advisory lock, rereads local evidence, then updates the claim and appends the release event. Stale-admission recovery commits the intent disposition before calling never-submitted release. |
+| TradingView C2, F, P, A, and withdrawal | Transaction-specific rollout and authority locks precede the exposure advisory lock, then intent, claim, and fence or dependent evidence. The existing database quarantine and protocol guards still apply. |
+
+The candidate admission-failure transaction took the intent before exposure.
+It could deadlock a tracker holding exposure and waiting for that same intent.
+Full-fill activity terminalization also wrote the broker order before the intent,
+opposite to ownership propagation. It now serializes the lifecycle before writing
+the dependent broker rows.
+The position path uses `FOR KEY SHARE` for catalog identity and
+`FOR NO KEY UPDATE` for the existing position and intent. The latter serializes
+ownership mutations while allowing foreign-key checks from standalone ingestion.
+The stronger account lock in deactivation and disarming protects the operational
+fields they mutate. TradingView dispatch retains its separate authority locks.
+
+A GTC intent outside the local 12-hour intent lookup can still own a position
+when the active claim, stable client order ID, same-account and same-security
+BUY order, and persisted fill linkage agree. Position synchronization can advance
+`ENTRY_SUBMITTING` through `BROKER_ORDER_ACTIVE` on exact persisted fill
+evidence. It then attaches the claim and writes ownership links atomically. A
+later legacy worker observation leaves attached ownership in place. Historical
+position cycles and conflicting evidence cannot supply that transition.
+
 Position observation never fails merely because claim evidence conflicts. The
 real broker exposure is persisted as a backend-managed `TrackedPosition`; the old
 claim remains active and becomes `UNRESOLVED`, with both position identities in

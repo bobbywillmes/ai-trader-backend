@@ -99,6 +99,12 @@ let submitOrder: typeof import('../../services/place-order.service.js').submitOr
 
 type Account = Awaited<ReturnType<typeof createAccount>>;
 
+function barrier() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 function alpacaOrder(args: { id: string; clientOrderId: string; symbol: string; status: string; filledQty?: string; side?: 'buy' | 'sell' }) {
   return {
     id: args.id, client_order_id: args.clientOrderId, symbol: args.symbol, side: args.side ?? 'buy', type: 'limit',
@@ -326,6 +332,8 @@ describePrisma('entry exposure lifecycle with real Prisma services', () => {
 
   it('7. serializes position attachment against a competing admission', async () => {
     const account = await createAccount(); const security = await createSecurity('G'); const owned = await acquire(account, security); const position = await createPosition(account, security);
+    await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'ENTRY_SUBMITTING', eventType: 'TEST_SUBMITTING' });
+    await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'BROKER_ORDER_ACTIVE', eventType: 'TEST_ACTIVE' });
     const results = await Promise.allSettled([
       prisma.$transaction(async (tx) => {
       const identity = { tradingAccountId: account.id, securityId: security.id, symbol: security.symbol };
@@ -352,6 +360,226 @@ describePrisma('entry exposure lifecycle with real Prisma services', () => {
     } while (Date.now() < deadline);
     throw new Error(`Expected ${count} PostgreSQL waiters on PID ${holderPid}'s held exposure lock.`);
   }
+
+  it.each(['PAPER', 'LIVE'] as const)('R1 waits for exposure before failing a %s admission', async (environment) => {
+    const account = await createAccount(environment);
+    const security = await createSecurity('FAIL');
+    const assignment = await createAssignment(account, security, 'admission-failure');
+    await prisma.tradingAccount.update({ where: { id: account.id }, data: { tradingEnabled: true, killSwitchEnabled: false } });
+    await prisma.tradingAccountCredential.create({ data: {
+      tradingAccountId: account.id, status: 'ACTIVE', apiKeyCiphertext: 'fixture', apiSecretCiphertext: 'fixture', verifiedAt: new Date(),
+    } });
+    const { evaluateOrderRisk } = await import('../../services/risk-gate.service.js');
+    const enteredRisk = barrier();
+    const allowCleanup = barrier();
+    const originalError = new Error('R1 admission risk evaluation failed');
+    vi.mocked(evaluateOrderRisk).mockImplementationOnce(async () => {
+      enteredRisk.resolve();
+      await allowCleanup.promise;
+      throw originalError;
+    });
+    const clientOrderId = randomUUID();
+    const result = Promise.allSettled([submitOrder(
+      { tradingAccountSubscriptionId: assignment.id, extendedHours: false },
+      { clientOrderId },
+    )]);
+    try {
+      await Promise.race([enteredRisk.promise, result.then(([outcome]) => {
+        if (outcome?.status === 'rejected') throw outcome.reason;
+        throw new Error('Admission completed before reaching the test barrier.');
+      })]);
+      const intent = await prisma.orderIntent.findFirstOrThrow({ where: { tradingAccountId: account.id, clientOrderId } });
+      await prisma.$transaction(async (tx) => {
+        await lockPositionExposure(tx, { tradingAccountId: account.id, securityId: security.id, symbol: security.symbol });
+        const [session] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+        allowCleanup.resolve();
+        await waitForAdvisoryWaiters(session!.pid, 1);
+        // On the candidate the cleanup already owns the intent here, closing the wait cycle.
+        await tx.$queryRaw`SELECT id FROM "OrderIntent" WHERE id = ${intent.id} FOR UPDATE`;
+      }, { timeout: 8_000 });
+      expect(await result).toEqual([{ status: 'rejected', reason: originalError }]);
+      expect(await prisma.orderIntent.findUnique({ where: { id: intent.id } }))
+        .toMatchObject({ status: 'failed', blockReason: originalError.message });
+      expect(await prisma.entryExposureClaim.findUnique({ where: { orderIntentId: intent.id } }))
+        .toMatchObject({ status: 'RELEASED', releaseReason: 'ADMISSION_FAILED_BEFORE_BROKER_SUBMISSION' });
+    } finally {
+      allowCleanup.resolve();
+      await result;
+      vi.mocked(evaluateOrderRisk).mockReset();
+    }
+  }, 15_000);
+
+  it('R1 reports a rolled-back cleanup and stale admission recovery releases its claim', async () => {
+    const account = await createAccount();
+    const security = await createSecurity('RETRY');
+    const assignment = await createAssignment(account, security, 'cleanup-rollback');
+    await prisma.tradingAccount.update({ where: { id: account.id }, data: { tradingEnabled: true, killSwitchEnabled: false } });
+    await prisma.tradingAccountCredential.create({ data: {
+      tradingAccountId: account.id, status: 'ACTIVE', apiKeyCiphertext: 'fixture', apiSecretCiphertext: 'fixture', verifiedAt: new Date(),
+    } });
+    const { logger } = await import('../../config/logger.js');
+    const { evaluateOrderRisk } = await import('../../services/risk-gate.service.js');
+    const { recoverStaleAdmissionClaimsForAccount } = await import('../../services/entry-dispatch-recovery.service.js');
+    const logged = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    const originalError = new Error('R1 original admission failure');
+    vi.mocked(evaluateOrderRisk).mockRejectedValueOnce(originalError);
+    await prisma.$executeRawUnsafe(`CREATE FUNCTION checkpoint_fail_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW."eventType" = 'RELEASED_NO_BROKER_EXPOSURE' THEN
+          RAISE EXCEPTION 'checkpoint cleanup audit abort';
+        END IF;
+        RETURN NEW;
+      END $$`);
+    await prisma.$executeRawUnsafe(`CREATE TRIGGER checkpoint_fail_cleanup BEFORE INSERT ON "EntryExposureClaimEvent"
+      FOR EACH ROW EXECUTE FUNCTION checkpoint_fail_cleanup()`);
+    const clientOrderId = randomUUID();
+    try {
+      await expect(submitOrder({ tradingAccountSubscriptionId: assignment.id, extendedHours: false }, { clientOrderId }))
+        .rejects.toBe(originalError);
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({ tradingAccountId: account.id, recoveryRequired: true, err: expect.any(Error) }),
+        expect.stringContaining('cleanup rolled back'),
+      );
+    } finally {
+      await prisma.$executeRawUnsafe('DROP TRIGGER checkpoint_fail_cleanup ON "EntryExposureClaimEvent"');
+      await prisma.$executeRawUnsafe('DROP FUNCTION checkpoint_fail_cleanup()');
+      logged.mockRestore();
+      vi.mocked(evaluateOrderRisk).mockReset();
+    }
+    const intent = await prisma.orderIntent.findFirstOrThrow({ where: { tradingAccountId: account.id, clientOrderId } });
+    expect(intent.status).toBe('received');
+    expect(await prisma.entryExposureClaim.findUnique({ where: { orderIntentId: intent.id } }))
+      .toMatchObject({ status: 'ENTRY_PENDING', releasedAt: null });
+    await recoverStaleAdmissionClaimsForAccount(account.id, new Date(Date.now() + 60 * 60 * 1000));
+    expect(await prisma.orderIntent.findUnique({ where: { id: intent.id } })).toMatchObject({ status: 'failed' });
+    expect(await prisma.entryExposureClaim.findUnique({ where: { orderIntentId: intent.id } }))
+      .toMatchObject({ status: 'RELEASED', releaseReason: 'STALE_ADMISSION_NEVER_SUBMITTED' });
+    await expect(acquire(account, security)).resolves.toMatchObject({ duplicate: false });
+  });
+
+  it('R1 takes key-share identity locks while non-key catalog updates remain uncommitted', async () => {
+    const account = await createAccount();
+    const security = await createSecurity('META');
+    const assignment = await createAssignment(account, security, 'catalog-update');
+    await prisma.$transaction(async (writer) => {
+      await writer.tradingAccountSubscription.update({ where: { id: assignment.id }, data: { entriesEnabled: false } });
+      await writer.subscription.update({ where: { id: assignment.subscriptionId }, data: { name: 'Updated subscription' } });
+      await writer.security.update({ where: { id: security.id }, data: { name: 'Updated security' } });
+      await prisma.$transaction(async (tracker) => {
+        await tracker.$executeRaw`SET LOCAL lock_timeout = '500ms'`;
+        await lockPositionExposure(tracker, {
+          tradingAccountId: account.id, securityId: security.id, symbol: security.symbol,
+          tradingAccountSubscriptionId: assignment.id, subscriptionId: assignment.subscriptionId,
+        });
+      });
+    });
+  });
+
+  it.each([
+    ['PAPER', 'GTC'],
+    ['LIVE', 'GTC'],
+    ['PAPER', 'early partial'],
+    ['LIVE', 'early partial'],
+  ] as const)('R1 attaches %s %s ownership and releases it after verified close', async (environment, scenario) => {
+    const account = await createAccount(environment);
+    const security = await createSecurity('ORIG');
+    const assignment = await createAssignment(account, security, 'verified-origin');
+    const owned = await acquire(account, security);
+    const gtc = scenario === 'GTC';
+    await prisma.orderIntent.update({ where: { id: owned.intent.id }, data: {
+      subscriptionId: assignment.subscriptionId, tradingAccountSubscriptionId: assignment.id,
+      status: gtc ? 'filled' : 'submitting', timeInForce: 'gtc',
+      ...(gtc && { createdAt: new Date(Date.now() - 48 * 60 * 60 * 1000) }),
+    } });
+    await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'ENTRY_SUBMITTING', eventType: 'TEST_SUBMITTING' });
+    const order = alpacaOrder({
+      id: randomUUID(), clientOrderId: owned.intent.clientOrderId!, symbol: security.symbol,
+      status: gtc ? 'filled' : 'partially_filled', filledQty: gtc ? '10' : '3',
+    });
+    const local = await createLocalBrokerOrder(account, security, owned.intent.id, order);
+    const activity = await prisma.brokerActivity.create({ data: {
+      broker: 'alpaca', mode: environment.toLowerCase(), activityId: randomUUID(), activityType: 'FILL',
+      symbol: security.symbol, side: 'buy', qty: gtc ? 10 : 3, transactionTime: new Date(),
+      orderId: order.id, orderIntentId: owned.intent.id, brokerOrderRecordId: local.id,
+      rawBrokerJson: {}, tradingAccountId: account.id,
+    } });
+    if (gtc) {
+      await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'BROKER_ORDER_ACTIVE', eventType: 'TEST_ACTIVE' });
+      await releaseConfirmedTerminalEntryClaim({ orderIntentId: owned.intent.id, brokerStatus: 'filled' });
+      expect(await prisma.entryExposureClaim.findUnique({ where: { id: owned.claimId } }))
+        .toMatchObject({ status: 'FILLED_AWAITING_POSITION' });
+    }
+    broker.positionsByAccount.set(account.id, [alpacaPosition(security.symbol, gtc ? '10' : '3')]);
+    expect(await syncTrackedPositionsForAccountUnlocked(account.id, environment)).toMatchObject({ created: 1, symbolErrors: [] });
+    expect(await syncTrackedPositionsForAccountUnlocked(account.id, environment)).toMatchObject({ updated: 1, symbolErrors: [] });
+    const position = await prisma.trackedPosition.findFirstOrThrow({ where: { tradingAccountId: account.id, securityId: security.id } });
+    expect(await prisma.entryExposureClaim.findUnique({ where: { id: owned.claimId } }))
+      .toMatchObject({ status: 'POSITION_OPEN', trackedPositionId: position.id });
+    expect(await prisma.orderIntent.findUnique({ where: { id: owned.intent.id } }))
+      .toMatchObject({ trackedPositionId: position.id, status: gtc ? 'filled' : 'submitting' });
+    expect(await prisma.brokerActivity.findUnique({ where: { id: activity.id } })).toMatchObject({ trackedPositionId: position.id });
+    expect(await prisma.positionExitState.findUnique({ where: { trackedPositionId: position.id } }))
+      .toMatchObject({ exitOwnershipProvenance: { source: gtc ? 'broker_client_order_id' : 'local_order_intent' } });
+    expect(await prisma.entryExposureClaimEvent.count({ where: { claimId: owned.claimId, eventType: 'POSITION_ATTACHED' } })).toBe(1);
+    if (!gtc) {
+      const recovery = await recoverStaleSubmittingIntentsForAccount(account.id, new Date(Date.now() + 60 * 60 * 1000));
+      expect(recovery).toMatchObject({ linked: 1, failures: [] });
+      expect(await prisma.entryExposureClaim.findUnique({ where: { id: owned.claimId } }))
+        .toMatchObject({ status: 'POSITION_OPEN', trackedPositionId: position.id });
+    }
+
+    broker.positionsByAccount.set(account.id, []);
+    // The remainder of a partial order has since filled.
+    broker.ordersById.set(order.id, { ...order, status: 'filled', filled_qty: '10' });
+    await prisma.brokerOrder.update({ where: { id: local.id }, data: { status: 'filled' } });
+    await prisma.orderIntent.update({ where: { id: owned.intent.id }, data: { status: 'filled' } });
+    if (!gtc) {
+      await prisma.brokerActivity.create({ data: {
+        broker: 'alpaca', mode: environment.toLowerCase(), activityId: randomUUID(), activityType: 'FILL',
+        symbol: security.symbol, side: 'buy', qty: 7, transactionTime: new Date(),
+        orderId: order.id, orderIntentId: owned.intent.id, brokerOrderRecordId: local.id,
+        rawBrokerJson: {}, tradingAccountId: account.id, trackedPositionId: position.id,
+      } });
+    }
+    await prisma.trackedPosition.update({ where: { id: position.id }, data: { status: 'closed', closedAt: new Date() } });
+    await releaseEntryExposureClaimForClosedPosition({ trackedPositionId: position.id });
+    expect(await prisma.entryExposureClaim.findUnique({ where: { id: owned.claimId } })).toMatchObject({ status: 'RELEASED' });
+    await expect(acquire(account, security)).resolves.toMatchObject({ duplicate: false });
+  });
+
+  it.each(['conflicting client ID', 'different account', 'different security'] as const)(
+    'R1 refuses an older origin with %s fill evidence',
+    async (scenario) => {
+      const account = await createAccount();
+      const security = await createSecurity('WRONG');
+      const assignment = await createAssignment(account, security, 'conflicting-origin');
+      const owned = await acquire(account, security);
+      await prisma.orderIntent.update({ where: { id: owned.intent.id }, data: {
+        subscriptionId: assignment.subscriptionId, tradingAccountSubscriptionId: assignment.id,
+        status: 'filled', timeInForce: 'gtc', createdAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
+      } });
+      await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'ENTRY_SUBMITTING', eventType: 'TEST_SUBMITTING' });
+      await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'BROKER_ORDER_ACTIVE', eventType: 'TEST_ACTIVE' });
+      await releaseConfirmedTerminalEntryClaim({ orderIntentId: owned.intent.id, brokerStatus: 'filled' });
+      const order = alpacaOrder({
+        id: randomUUID(), clientOrderId: owned.intent.clientOrderId!, symbol: security.symbol, status: 'filled', filledQty: '10',
+      });
+      const local = await createLocalBrokerOrder(account, security, owned.intent.id, order);
+      await prisma.brokerActivity.create({ data: {
+        broker: 'alpaca', mode: 'paper', activityId: randomUUID(), activityType: 'FILL',
+        symbol: scenario === 'different security' ? (await createSecurity('OTHER')).symbol : security.symbol,
+        side: 'buy', qty: 10, transactionTime: new Date(), orderId: order.id,
+        ...(scenario !== 'different account' && { orderIntentId: owned.intent.id, brokerOrderRecordId: local.id }),
+        rawBrokerJson: { client_order_id: scenario === 'conflicting client ID' ? randomUUID() : order.client_order_id },
+        tradingAccountId: scenario === 'different account' ? (await createAccount()).id : account.id,
+      } });
+      broker.positionsByAccount.set(account.id, [alpacaPosition(security.symbol)]);
+      expect(await syncTrackedPositionsForAccountUnlocked(account.id)).toMatchObject({ created: 1, symbolErrors: [] });
+      expect(await prisma.orderIntent.findUnique({ where: { id: owned.intent.id } })).toMatchObject({ trackedPositionId: null });
+      expect(await prisma.entryExposureClaim.findUnique({ where: { id: owned.claimId } }))
+        .toMatchObject({ status: 'FILLED_AWAITING_POSITION', trackedPositionId: null });
+    },
+  );
 
   it.each(['PAPER', 'LIVE'] as const)(
     'serializes two %s position creators behind the exposure lock and reuses the committed winner',
@@ -440,6 +668,7 @@ describePrisma('entry exposure lifecycle with real Prisma services', () => {
     await prisma.orderIntent.update({ where: { id: owned.intent.id }, data: {
       subscriptionId: assignment.subscriptionId, tradingAccountSubscriptionId: assignment.id, status: 'filled',
     } });
+    await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'ENTRY_SUBMITTING', eventType: 'TEST_SUBMITTING' });
     const order = alpacaOrder({ id: randomUUID(), clientOrderId: owned.intent.clientOrderId!, symbol: security.symbol, status: 'filled', filledQty: '10' });
     const local = await createLocalBrokerOrder(account, security, owned.intent.id, order);
     const positionWhere = { tradingAccountId: account.id, securityId: security.id };
@@ -460,7 +689,8 @@ describePrisma('entry exposure lifecycle with real Prisma services', () => {
       expect(await prisma.trackedPosition.count({ where: positionWhere })).toBe(0);
       expect(await prisma.orderIntent.findUnique({ where: { id: owned.intent.id } })).toMatchObject({ trackedPositionId: null });
       expect(await prisma.brokerOrder.findUnique({ where: { id: local.id } })).toMatchObject({ trackedPositionId: null });
-      expect(await prisma.entryExposureClaim.findUnique({ where: { id: owned.claimId } })).toMatchObject({ trackedPositionId: null });
+      expect(await prisma.entryExposureClaim.findUnique({ where: { id: owned.claimId } }))
+        .toMatchObject({ trackedPositionId: null, status: 'ENTRY_SUBMITTING' });
     } finally {
       await prisma.$executeRawUnsafe('DROP TRIGGER checkpoint_fail_attachment ON "EntryExposureClaimEvent"');
       await prisma.$executeRawUnsafe('DROP FUNCTION checkpoint_fail_attachment()');
@@ -549,6 +779,8 @@ describePrisma('entry exposure lifecycle with real Prisma services', () => {
     const owned = await acquire(account, security);
     const position = await createPosition(account, security);
     const identity = { tradingAccountId: account.id, securityId: security.id, symbol: security.symbol };
+    await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'ENTRY_SUBMITTING', eventType: 'TEST_SUBMITTING' });
+    await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'BROKER_ORDER_ACTIVE', eventType: 'TEST_ACTIVE' });
     await prisma.orderIntent.update({ where: { id: owned.intent.id }, data: { trackedPositionId: position.id } });
     const [claimWorkerReady, ready] = (() => {
       let resolve!: (pid: number) => void;

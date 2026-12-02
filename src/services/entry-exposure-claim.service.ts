@@ -334,9 +334,16 @@ export async function transitionEntryExposureClaim(args: {
   eventType: string;
   evidence?: Prisma.InputJsonValue;
   db?: Db;
+  /** Legacy broker observers can arrive after a position already proved the fill. */
+  ignoreAlreadyAttached?: true;
 }) {
   const db = args.db ?? prisma;
   const claim = await requireEntryExposureClaim(args.orderIntentId, db, { allowUnresolved: true });
+  const isAheadOfBrokerObservation = (row: typeof claim) =>
+    args.ignoreAlreadyAttached && row.trackedPositionId !== null &&
+    ['POSITION_OPEN', 'POSITION_CLOSING'].includes(row.status) &&
+    ['BROKER_ORDER_ACTIVE', 'PARTIALLY_FILLED', 'FILLED_AWAITING_POSITION'].includes(args.status);
+  if (isAheadOfBrokerObservation(claim)) return claim;
   if (!isEntryExposureClaimStatus(args.status)) {
     throw conflict('INVALID_ENTRY_EXPOSURE_TRANSITION', 'Unknown entry exposure claim status.', {
       claimId: claim.id, currentStatus: claim.status, requestedStatus: args.status,
@@ -366,7 +373,7 @@ export async function transitionEntryExposureClaim(args: {
   });
   if (changed.count !== 1) {
     const current = await db.entryExposureClaim.findUnique({ where: { id: claim.id } });
-    if (!current || current.releasedAt || current.status === 'UNRESOLVED') return current;
+    if (!current || current.releasedAt || current.status === 'UNRESOLVED' || isAheadOfBrokerObservation(current)) return current;
     throw conflict('ENTRY_EXPOSURE_STALE_TRANSITION', 'Entry exposure changed before this observation could be applied.', {
       claimId: claim.id, observedStatus: claim.status, currentStatus: current.status, requestedStatus: args.status,
     });
@@ -416,11 +423,7 @@ export async function releaseUnsubmittedEntryExposureClaim(args: {
 
 async function releaseUnsubmittedEntryExposureClaimLocked(args: { orderIntentId: number; reason: string; db: Db }) {
   const db = args.db;
-  const observed = await db.entryExposureClaim.findUnique({
-    where: { orderIntentId: args.orderIntentId }, select: { tradingAccountId: true, securityId: true },
-  });
-  if (!observed) return null;
-  await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`entry-exposure:${observed.tradingAccountId}:${observed.securityId}`}, 0))::text`;
+  if (!await lockEntryExposureForIntent(db, args.orderIntentId)) return null;
   const claim = await db.entryExposureClaim.findUnique({
     where: { orderIntentId: args.orderIntentId },
     include: { orderIntent: { select: { blockReason: true } } },
@@ -475,6 +478,16 @@ async function releaseUnsubmittedEntryExposureClaimLocked(args: { orderIntentId:
   return db.entryExposureClaim.findUnique({ where: { id: claim.id } });
 }
 
+/** Acquire before changing the intent when cleanup and release share a transaction. */
+export async function lockEntryExposureForIntent(db: Prisma.TransactionClient, orderIntentId: number) {
+  const identity = await db.entryExposureClaim.findUnique({
+    where: { orderIntentId }, select: { tradingAccountId: true, securityId: true },
+  });
+  if (!identity) return false;
+  await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`entry-exposure:${identity.tradingAccountId}:${identity.securityId}`}, 0))::text`;
+  return true;
+}
+
 /** Whether a never-submitted release call actually committed the release it asked for. */
 export function releasedByThisCall(claim: { releasedAt: Date | null; releaseReason: string | null } | null | undefined, reason: string) {
   return Boolean(claim?.releasedAt) && claim?.releaseReason === reason;
@@ -490,13 +503,13 @@ export async function lockPositionExposure(
   const account = await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "TradingAccount" WHERE id = ${args.tradingAccountId} FOR KEY SHARE`;
   if (!account.length) throw new Error('Position trading account no longer exists.');
   if (args.tradingAccountSubscriptionId !== undefined) {
-    await tx.$queryRaw`SELECT id FROM "TradingAccountSubscription" WHERE id = ${args.tradingAccountSubscriptionId} FOR SHARE`;
+    await tx.$queryRaw`SELECT id FROM "TradingAccountSubscription" WHERE id = ${args.tradingAccountSubscriptionId} FOR KEY SHARE`;
   }
   if (args.subscriptionId !== undefined) {
-    await tx.$queryRaw`SELECT id FROM "Subscription" WHERE id = ${args.subscriptionId} FOR SHARE`;
+    await tx.$queryRaw`SELECT id FROM "Subscription" WHERE id = ${args.subscriptionId} FOR KEY SHARE`;
   }
   const security = await tx.$queryRaw<Array<{ id: number }>>`
-    SELECT id FROM "Security" WHERE id = ${args.securityId} AND symbol = ${args.symbol} FOR SHARE`;
+    SELECT id FROM "Security" WHERE id = ${args.securityId} AND symbol = ${args.symbol} FOR KEY SHARE`;
   if (!security.length) throw new Error('Position security identity changed.');
   await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`entry-exposure:${args.tradingAccountId}:${args.securityId}`}, 0))::text`;
 }
@@ -509,6 +522,8 @@ export async function attachEntryExposureClaimToPosition(args: {
   trackedPositionId: number;
   symbol: string;
   expectedOrderIntentId?: number | null | undefined;
+  /** Exact persisted BUY fill evidence validated under the intent lock by the ownership linker. */
+  verifiedBrokerOrderId?: number | undefined;
 }) {
   const position = await args.tx.trackedPosition.findFirst({
     where: {
@@ -518,7 +533,7 @@ export async function attachEntryExposureClaimToPosition(args: {
     select: { id: true },
   });
   if (!position) throw new Error('Active position does not match the exposure identity.');
-  const active = await args.tx.entryExposureClaim.findFirst({
+  let active = await args.tx.entryExposureClaim.findFirst({
     where: { tradingAccountId: args.tradingAccountId, securityId: args.securityId, releasedAt: null },
   });
   if (active) {
@@ -526,7 +541,7 @@ export async function attachEntryExposureClaimToPosition(args: {
     const conflictsWithOrigin = args.expectedOrderIntentId != null && active.orderIntentId !== null &&
       active.orderIntentId !== args.expectedOrderIntentId;
     if (active.orderIntentId != null) {
-      await args.tx.$queryRaw`SELECT id FROM "OrderIntent" WHERE id = ${active.orderIntentId} FOR UPDATE`;
+      await args.tx.$queryRaw`SELECT id FROM "OrderIntent" WHERE id = ${active.orderIntentId} FOR NO KEY UPDATE`;
       const intent = await args.tx.orderIntent.findUnique({
         where: { id: active.orderIntentId },
         select: {
@@ -539,12 +554,15 @@ export async function attachEntryExposureClaimToPosition(args: {
       if (!intent || intent.externalSignalAccountCycleId !== null) return active;
       if (intent.tradingAccountId !== args.tradingAccountId || intent.symbol !== args.symbol || intent.side !== 'buy' ||
         (intent.subscription && intent.subscription.securityId !== args.securityId)) return active;
-      hasVerifiedOrigin = intent.trackedPositionId === args.trackedPositionId;
+      hasVerifiedOrigin = intent.trackedPositionId === args.trackedPositionId ||
+        (intent.trackedPositionId === null && args.expectedOrderIntentId === active.orderIntentId &&
+          args.verifiedBrokerOrderId !== undefined);
     }
     await args.tx.$queryRaw`SELECT id FROM "EntryExposureClaim" WHERE id = ${active.id} FOR UPDATE`;
     const current = await args.tx.entryExposureClaim.findUnique({ where: { id: active.id } });
-    if (!current || current.releasedAt || current.status !== active.status ||
+    if (!current || current.releasedAt ||
       current.trackedPositionId !== active.trackedPositionId) return current;
+    active = current;
     if (conflictsWithOrigin) {
       return markClaimUnresolved(active.id, 'POSITION_ATTACHMENT_ORDER_INTENT_CONFLICT', {
         claimedOrderIntentId: active.orderIntentId,
@@ -605,6 +623,24 @@ export async function attachEntryExposureClaimToPosition(args: {
       });
     }
     if (!hasVerifiedOrigin) return active;
+    if (active.status === 'ENTRY_SUBMITTING' && args.verifiedBrokerOrderId !== undefined &&
+      active.orderIntentId !== null) {
+      // The persisted fill already proves broker acceptance, even if the worker
+      // has yet to record it. Use the normal transition before attaching.
+      const accepted = await transitionEntryExposureClaim({
+        orderIntentId: active.orderIntentId, status: 'BROKER_ORDER_ACTIVE',
+        eventType: 'BROKER_ORDER_STATUS_OBSERVED',
+        evidence: { brokerOrderRecordId: args.verifiedBrokerOrderId, source: 'position_sync_verified_fill' },
+        db: args.tx,
+      });
+      if (!accepted) return active;
+      active = accepted;
+    }
+    if (!canTransitionEntryExposureClaim(active.status, 'POSITION_OPEN')) {
+      return markClaimUnresolved(active.id, 'POSITION_ATTACHMENT_INVALID_CLAIM_STATE', {
+        trackedPositionId: args.trackedPositionId, claimStatus: active.status,
+      }, args.tx);
+    }
     const attached = await args.tx.entryExposureClaim.updateMany({
       where: { id: active.id, status: active.status, trackedPositionId: active.trackedPositionId, releasedAt: null },
       data: {

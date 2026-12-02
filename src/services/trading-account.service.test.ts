@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   systemEventCreate: vi.fn(),
 }));
 vi.mock('./entry-exposure-claim.service.js', () => ({
+  lockEntryExposureForIntent: vi.fn(),
   releaseUnsubmittedEntryExposureClaim: vi.fn().mockResolvedValue({ id: 1 }),
 }));
 

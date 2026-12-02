@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   tradingAccountFindUniqueOrThrow: vi.fn(),
   withTradingAccountWorkflowLock: vi.fn(),
   transitionEntryExposureClaim: vi.fn(),
+  lockEntryExposureForIntent: vi.fn(),
 }));
 
 vi.mock('../db/prisma.js', () => ({
@@ -65,6 +66,7 @@ vi.mock('./system-event.service.js', () => ({
 
 vi.mock('./entry-exposure-claim.service.js', () => ({
   transitionEntryExposureClaim: mocks.transitionEntryExposureClaim,
+  lockEntryExposureForIntent: mocks.lockEntryExposureForIntent,
 }));
 
 vi.mock('./trading-account.service.js', () => ({
@@ -136,6 +138,7 @@ describe('broker activity tracked-position attribution', () => {
     });
     mocks.transaction.mockImplementation((callback) =>
       callback({
+        $queryRaw: vi.fn(),
         brokerOrder: { updateMany: mocks.brokerOrderUpdateMany },
         orderIntent: { updateMany: mocks.orderIntentUpdateMany },
         brokerActivity: { updateMany: mocks.brokerActivityUpdateMany },

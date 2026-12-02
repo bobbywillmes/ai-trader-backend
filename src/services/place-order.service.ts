@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { logger } from '../config/logger.js';
 
 import { HttpError } from '../errors/http-error.js';
 import { prisma } from '../db/prisma.js';
@@ -38,6 +39,7 @@ import {
   requireEntryExposureClaim,
   requireExecutableEntryExposureClaim,
   releaseUnsubmittedEntryExposureClaim,
+  lockEntryExposureForIntent,
 } from './entry-exposure-claim.service.js';
 import { admitEntryOrderIntent, type TradingViewEntryExecutionContext } from './market-policy-entry-admission.service.js';
 import { prepareEntryBrokerDispatch } from './market-policy-broker-dispatch.service.js';
@@ -336,19 +338,28 @@ export async function submitOrder(
   };
   } catch (error) {
     await prisma.$transaction(async (tx) => {
-      await tx.orderIntent.updateMany({
+      await lockEntryExposureForIntent(tx, intent.id);
+      const failed = await tx.orderIntent.updateMany({
         where: { id: intent.id, status: { in: ['received', 'pending'] } },
         data: {
           status: 'failed',
           blockReason: error instanceof Error ? error.message : 'Entry admission failed after claim acquisition.',
         },
       });
+      if (failed.count !== 1) return;
       await releaseUnsubmittedEntryExposureClaim({
         orderIntentId: intent.id,
         reason: 'ADMISSION_FAILED_BEFORE_BROKER_SUBMISSION',
         db: tx,
       });
-    }).catch(() => undefined);
+    }).catch((cleanupError: unknown) => {
+      logger.error({
+        orderIntentId: intent.id,
+        tradingAccountId,
+        err: cleanupError,
+        recoveryRequired: true,
+      }, 'Entry admission cleanup rolled back. Reconcile the intent and exposure claim.');
+    });
     throw error;
   }
 }

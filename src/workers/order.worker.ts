@@ -228,7 +228,10 @@ export async function recoverStaleSubmittingIntentsForAccount(
       });
       linked += 1;
       if (!isExitIntent(intent)) {
-        await transitionEntryExposureClaim({ orderIntentId: intent.id, status: 'BROKER_ORDER_ACTIVE', eventType: 'RECOVERY_LINKED_LOCAL_BROKER_ORDER' });
+        await transitionEntryExposureClaim({
+          orderIntentId: intent.id, status: 'BROKER_ORDER_ACTIVE', eventType: 'RECOVERY_LINKED_LOCAL_BROKER_ORDER',
+          ignoreAlreadyAttached: true,
+        });
       }
       continue;
     }
@@ -319,6 +322,7 @@ export async function recoverStaleSubmittingIntentsForAccount(
         await transitionEntryExposureClaim({
           orderIntentId: intent.id, status: 'BROKER_ORDER_ACTIVE', eventType: 'RECOVERY_FOUND_BROKER_ORDER',
           evidence: { brokerOrderId: brokerOrder.id, brokerStatus: brokerOrder.status },
+          ignoreAlreadyAttached: true,
         });
       }
       linked += 1;
@@ -767,6 +771,7 @@ export async function processPendingOrdersForAccount(
         status: 'BROKER_ORDER_ACTIVE',
         eventType: result.duplicate ? 'BROKER_ORDER_RECOVERED' : 'BROKER_ORDER_ACCEPTED',
         evidence: { brokerOrderId: brokerOrder.id, brokerStatus: brokerOrder.status },
+        ignoreAlreadyAttached: true,
       }).catch(() => undefined);
 
       const existingBrokerOrderRecord = await prisma.brokerOrder.findFirst({

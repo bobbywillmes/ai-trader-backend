@@ -31,7 +31,7 @@ import {
   ACCOUNT_WORKFLOW_LOCK_FAMILIES,
   withTradingAccountWorkflowLock,
 } from './trading-account-workflow-lock.service.js';
-import { releaseUnsubmittedEntryExposureClaim, transitionEntryExposureClaim } from './entry-exposure-claim.service.js';
+import { lockEntryExposureForIntent, releaseUnsubmittedEntryExposureClaim, transitionEntryExposureClaim } from './entry-exposure-claim.service.js';
 
 const ENTRY_INTENT_STATUSES = ['received', 'pending'] as const;
 const NONTERMINAL_INTENT_STATUSES = ['received', 'pending', 'submitting', 'submitted'] as const;
@@ -133,6 +133,7 @@ async function closeEntryAuthority(
   });
   let blockedIntentCount = 0;
   for (const intent of blockableIntents) {
+    await lockEntryExposureForIntent(tx, intent.id);
     const transitioned = await tx.orderIntent.updateMany({
       where: { id: intent.id, tradingAccountId, side: 'buy', status: { in: [...ENTRY_INTENT_STATUSES] } },
       data: { status: 'blocked', blockReason: args.reason },

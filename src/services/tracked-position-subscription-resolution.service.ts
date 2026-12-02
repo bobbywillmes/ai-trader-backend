@@ -77,6 +77,7 @@ async function findLocalOpeningOrderIntent(db: LinkDb, args: {
   symbol: string;
   side: string;
   openedAt: Date;
+  persistedClientOrderId?: string;
 }) {
   const entrySide = getOpenFillSide(args.side);
 
@@ -94,10 +95,9 @@ async function findLocalOpeningOrderIntent(db: LinkDb, args: {
         },
       },
       blockReason: null,
-      createdAt: {
-        gte: minutesBefore(args.openedAt, ENTRY_INTENT_LOOKBACK_MINUTES),
-        lte: args.openedAt,
-      },
+      ...(args.persistedClientOrderId === undefined
+        ? { createdAt: { gte: minutesBefore(args.openedAt, ENTRY_INTENT_LOOKBACK_MINUTES), lte: args.openedAt } }
+        : { clientOrderId: args.persistedClientOrderId, createdAt: { lte: args.openedAt } }),
       OR: [
         { trackedPositionId: null },
         { trackedPosition: { is: { status: { not: 'closed' } } } },
@@ -149,7 +149,7 @@ function extractClientOrderIdFromRawBrokerJson(value: Prisma.JsonValue) {
   return typeof clientOrderId === 'string' ? clientOrderId : null;
 }
 
-async function resolveFromBrokerClientOrderId(args: {
+function findOpeningFillActivities(db: LinkDb, args: {
   tradingAccountId: number;
   broker: string;
   symbol: string;
@@ -157,18 +157,24 @@ async function resolveFromBrokerClientOrderId(args: {
   openedAt: Date;
   mode: string;
 }) {
-  const entrySide = getOpenFillSide(args.side);
-  const activities = await prisma.brokerActivity.findMany({
+  return db.brokerActivity.findMany({
     where: {
       broker: args.broker,
       tradingAccountId: args.tradingAccountId,
       mode: args.mode,
       activityType: 'FILL',
       symbol: normalizeSymbol(args.symbol),
-      side: entrySide,
+      side: getOpenFillSide(args.side),
       transactionTime: {
         gte: minutesBefore(args.openedAt, ENTRY_INTENT_LOOKBACK_MINUTES),
       },
+      AND: [
+        { OR: [{ trackedPositionId: null }, { trackedPosition: { status: { not: 'closed' } } }] },
+        { OR: [
+          { brokerOrderRecordId: null },
+          { brokerOrderRecord: { OR: [{ trackedPositionId: null }, { trackedPosition: { status: { not: 'closed' } } }] } },
+        ] },
+      ],
     },
     include: {
       brokerOrderRecord: true,
@@ -177,20 +183,23 @@ async function resolveFromBrokerClientOrderId(args: {
       transactionTime: 'desc',
     },
   });
+}
 
+async function resolveFromBrokerClientOrderId(args: Parameters<typeof findOpeningFillActivities>[1]) {
+  const activities = await findOpeningFillActivities(prisma, args);
   const subscriptionKeys = new Set<string>();
   const clientOrderIds: string[] = [];
 
   for (const activity of activities) {
-    const clientOrderId =
-      activity.brokerOrderRecord?.clientOrderId ??
-      extractClientOrderIdFromRawBrokerJson(activity.rawBrokerJson);
+    const rawClientOrderId = extractClientOrderIdFromRawBrokerJson(activity.rawBrokerJson);
+    const clientOrderId = activity.brokerOrderRecord?.clientOrderId ?? rawClientOrderId;
 
     if (!clientOrderId) {
       continue;
     }
 
     clientOrderIds.push(clientOrderId);
+    if (rawClientOrderId && rawClientOrderId !== clientOrderId) clientOrderIds.push(rawClientOrderId);
     const subscriptionKey = parseSubscriptionKeyFromClientOrderId(clientOrderId);
 
     if (subscriptionKey) {
@@ -198,24 +207,49 @@ async function resolveFromBrokerClientOrderId(args: {
     }
   }
 
-  if (subscriptionKeys.size === 0) {
-    return null;
+  const uniqueClientOrderIds = new Set(clientOrderIds);
+  if (uniqueClientOrderIds.size === 1) {
+    const [persistedClientOrderId] = uniqueClientOrderIds;
+    if (persistedClientOrderId !== undefined) {
+      const intent = await findLocalOpeningOrderIntent(prisma, { ...args, persistedClientOrderId });
+      if (intent?.subscription && intent.tradingAccountSubscription &&
+        intent.tradingAccountSubscription.subscriptionId === intent.subscription.id &&
+        isCompatibleSubscription(intent.subscription, args) &&
+        activities.some((activity) => activity.orderIntentId === intent.id &&
+          activity.brokerOrderRecord?.orderIntentId === intent.id &&
+          activity.orderId === activity.brokerOrderRecord.brokerOrderId &&
+          activity.brokerOrderRecord.clientOrderId === persistedClientOrderId)) {
+        return {
+          status: 'resolved' as const,
+          source: 'broker_client_order_id' as const,
+          subscriptionId: intent.subscription.id,
+          subscriptionKey: intent.subscription.key,
+          tradingAccountSubscriptionId: intent.tradingAccountSubscription.id,
+          reason: 'persisted_broker_client_order_id',
+          evidence: { orderIntentId: intent.id, clientOrderIds },
+        };
+      }
+    }
   }
 
-  if (subscriptionKeys.size > 1) {
+  if (subscriptionKeys.size > 1 || uniqueClientOrderIds.size > 1) {
     return {
       status: 'ambiguous' as const,
       source: 'ambiguous' as const,
       subscriptionId: null,
       subscriptionKey: null,
       tradingAccountSubscriptionId: null,
-      reason: 'multiple_broker_client_order_subscription_keys',
+      reason: subscriptionKeys.size > 1
+        ? 'multiple_broker_client_order_subscription_keys'
+        : 'multiple_broker_client_order_ids',
       evidence: {
         clientOrderIds,
         subscriptionKeys: Array.from(subscriptionKeys),
       } as Prisma.InputJsonValue,
     };
   }
+
+  if (subscriptionKeys.size === 0) return null;
 
   const subscriptionKey = Array.from(subscriptionKeys)[0]!;
   const subscription = await prisma.subscription.findFirst({
@@ -479,6 +513,7 @@ type LocalEntryOwnershipArgs = {
   expectedOrderIntentId?: number;
   expectedSubscriptionId?: number;
   expectedTradingAccountSubscriptionId?: number;
+  persistedClientOrderId?: string;
 };
 
 // Reads the candidate under whatever client the caller supplies (locked or
@@ -512,18 +547,20 @@ async function commitLocalEntryOwnershipLinkage(
       where: { tradingAccountId: args.tradingAccountId, securityId: args.securityId, releasedAt: null },
       select: { orderIntentId: true, trackedPositionId: true },
     });
+    if (args.persistedClientOrderId !== undefined && activeClaim?.orderIntentId !== intent.id) return false;
     if (activeClaim && (
       (activeClaim.orderIntentId !== null && activeClaim.orderIntentId !== intent.id) ||
       (activeClaim.trackedPositionId !== null && activeClaim.trackedPositionId !== args.trackedPositionId)
     )) return false;
   }
   const linkedAt = new Date();
-  await tx.$queryRaw`SELECT id FROM "TrackedPosition" WHERE id = ${args.trackedPositionId} FOR UPDATE`;
-  await tx.$queryRaw`SELECT id FROM "OrderIntent" WHERE id = ${intent.id} FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "TrackedPosition" WHERE id = ${args.trackedPositionId} FOR NO KEY UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "OrderIntent" WHERE id = ${intent.id} FOR NO KEY UPDATE`;
   const rechecked = await resolveLinkableOrderIntent(tx, { ...args, expectedOrderIntentId: intent.id });
   if (!rechecked || rechecked.externalSignalAccountCycleId != null ||
     rechecked.subscriptionId !== intent.subscriptionId ||
     rechecked.tradingAccountSubscriptionId !== intent.tradingAccountSubscriptionId) return false;
+  let verifiedBrokerOrderId: number | undefined;
   if (args.securityId !== undefined) {
     if (rechecked.subscription?.securityId !== args.securityId ||
       rechecked.tradingAccountSubscription?.subscriptionId !== rechecked.subscriptionId ||
@@ -531,20 +568,40 @@ async function commitLocalEntryOwnershipLinkage(
     const side = getOpenFillSide(args.side);
     const exactOrders = rechecked.brokerOrders.filter((order) =>
       order.securityId === args.securityId && order.tradingAccountId === args.tradingAccountId &&
-      order.broker === args.broker && order.symbol === args.symbol && order.side === side);
+      order.broker === args.broker && order.symbol === args.symbol && order.side === side &&
+      rechecked.clientOrderId !== null && order.clientOrderId === rechecked.clientOrderId);
     if (exactOrders.length === 0) return false;
-    const hasOrderFill = exactOrders.some((order) =>
+    const filledOrder = exactOrders.find((order) =>
       ['filled', 'partially_filled'].includes(order.status) || hasPositiveFilledQuantity(order.rawBrokerJson));
-    if (!hasOrderFill) {
+    verifiedBrokerOrderId = filledOrder?.id;
+    if (!filledOrder || args.persistedClientOrderId !== undefined) {
+      const account = await tx.tradingAccount.findUniqueOrThrow({
+        where: { id: args.tradingAccountId }, select: { environment: true },
+      });
+      const mode = account.environment.toLowerCase();
+      if (args.persistedClientOrderId !== undefined) {
+        const fills = await findOpeningFillActivities(tx, { ...args, mode });
+        if (fills.some((fill) => {
+          const raw = extractClientOrderIdFromRawBrokerJson(fill.rawBrokerJson);
+          const linked = fill.brokerOrderRecord?.clientOrderId;
+          return (raw !== null && raw !== args.persistedClientOrderId) ||
+            (linked !== undefined && linked !== args.persistedClientOrderId);
+        })) return false;
+      }
       const activity = await tx.brokerActivity.findFirst({
         where: {
           orderIntentId: rechecked.id, tradingAccountId: args.tradingAccountId,
-          broker: args.broker, symbol: args.symbol, side, activityType: 'FILL', qty: { gt: 0 },
-          brokerOrderRecordId: { in: exactOrders.map((order) => order.id) },
+          broker: args.broker, mode, symbol: args.symbol,
+          side, activityType: 'FILL', qty: { gt: 0 },
+          ...(args.persistedClientOrderId !== undefined && {
+            transactionTime: { gte: minutesBefore(args.openedAt, ENTRY_INTENT_LOOKBACK_MINUTES) },
+          }),
+          OR: exactOrders.map((order) => ({ brokerOrderRecordId: order.id, orderId: order.brokerOrderId })),
         },
-        select: { id: true },
+        select: { brokerOrderRecordId: true },
       });
       if (!activity) return false;
+      verifiedBrokerOrderId = activity.brokerOrderRecordId ?? undefined;
     }
   }
   intent = rechecked;
@@ -560,6 +617,14 @@ async function commitLocalEntryOwnershipLinkage(
     tx.entryDecision.count({ where: { orderIntentId: intent.id, trackedPositionId: { not: null }, NOT: { trackedPositionId: args.trackedPositionId } } }),
   ]);
   if (conflicts.some(Boolean)) return false;
+  if (args.securityId !== undefined && getOpenFillSide(args.side) === 'buy') {
+    const claim = await attachEntryExposureClaimToPosition({
+      tx, tradingAccountId: args.tradingAccountId, securityId: args.securityId,
+      trackedPositionId: args.trackedPositionId, symbol: args.symbol,
+      expectedOrderIntentId: intent.id, verifiedBrokerOrderId,
+    });
+    if (claim?.status !== 'POSITION_OPEN' || claim.trackedPositionId !== args.trackedPositionId) return false;
+  }
   const positionUpdate = await tx.trackedPosition.updateMany({
     where: {
       id: args.trackedPositionId,
@@ -588,12 +653,6 @@ async function commitLocalEntryOwnershipLinkage(
     },
   });
   if (intentUpdate.count !== 1) throw new Error('OrderIntent ownership propagation did not affect exactly one row.');
-  if (args.securityId !== undefined) {
-    await attachEntryExposureClaimToPosition({
-      tx, tradingAccountId: args.tradingAccountId, securityId: args.securityId,
-      trackedPositionId: args.trackedPositionId, symbol: args.symbol, expectedOrderIntentId: intent.id,
-    });
-  }
   const expectedOrderCount = await tx.brokerOrder.count({ where: { orderIntentId: intent.id, tradingAccountId: args.tradingAccountId } });
   const orderUpdate = await tx.brokerOrder.updateMany({
     where: {

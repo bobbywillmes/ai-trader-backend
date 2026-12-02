@@ -221,11 +221,19 @@ async function createSubscriptionResolutionEvent(args: {
 }
 
 function resolvedLocalOrderIntentId(resolution: SubscriptionResolutionResult): number | undefined {
-  if (resolution.source !== "local_order_intent") return undefined;
+  if (resolution.source !== "local_order_intent" && resolution.reason !== "persisted_broker_client_order_id") return undefined;
   const evidence = resolution.evidence;
   if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) return undefined;
   const id = (evidence as Record<string, unknown>).orderIntentId;
   return typeof id === "number" ? id : undefined;
+}
+
+function resolvedPersistedClientOrderId(resolution: SubscriptionResolutionResult): string | undefined {
+  if (resolution.source !== "broker_client_order_id" || resolution.reason !== "persisted_broker_client_order_id") return;
+  const evidence = resolution.evidence;
+  if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) return;
+  const ids = (evidence as Record<string, unknown>).clientOrderIds;
+  if (Array.isArray(ids) && typeof ids[0] === "string" && ids.every((id) => id === ids[0])) return ids[0];
 }
 
 async function applySubscriptionResolution(args: {
@@ -291,10 +299,12 @@ async function applySubscriptionResolution(args: {
     return resolution;
   }
 
-  if (resolution.source === "local_order_intent") {
+  const persistedClientOrderId = resolvedPersistedClientOrderId(resolution);
+  if (resolution.source === "local_order_intent" || persistedClientOrderId !== undefined) {
     const expectedOrderIntentId = resolvedLocalOrderIntentId(resolution);
-    const linked = expectedOrderIntentId !== undefined && await linkLocalEntryOwnership({
-      expectedOrderIntentId,
+    const linked = (expectedOrderIntentId !== undefined || persistedClientOrderId !== undefined) && await linkLocalEntryOwnership({
+      ...(expectedOrderIntentId !== undefined && { expectedOrderIntentId }),
+      ...(persistedClientOrderId !== undefined && { persistedClientOrderId }),
       trackedPositionId: args.trackedPositionId,
       tradingAccountId: args.tradingAccountId,
       broker: args.broker,
@@ -474,8 +484,9 @@ export async function syncTrackedPositionsForAccountUnlocked(
             subscriptionKey: null, tradingAccountSubscriptionId: null,
             reason: "origin_resolution_failed_at_position_creation", evidence: {} };
         }
+        const persistedClientOrderId = resolvedPersistedClientOrderId(initialResolution);
         const localOrigin = initialResolution.status === "resolved" &&
-          initialResolution.source === "local_order_intent" ? initialResolution : null;
+          (initialResolution.source === "local_order_intent" || persistedClientOrderId !== undefined) ? initialResolution : null;
         const expectedOrderIntentId = resolvedLocalOrderIntentId(initialResolution);
         let positionCreated = false;
         let attachedClaim: { id: number; status: string; trackedPositionId: number | null; orderIntentId: number | null } | null = null;
@@ -530,7 +541,7 @@ export async function syncTrackedPositionsForAccountUnlocked(
           let provenanceSource: string | null = null;
           let provenanceTradingAccountSubscriptionId: number | null = null;
 
-          if (localOrigin && expectedOrderIntentId !== undefined) {
+          if (localOrigin && (expectedOrderIntentId !== undefined || persistedClientOrderId !== undefined)) {
             const linked = await linkLocalEntryOwnershipInTransaction(tx, {
               trackedPositionId: createdPosition.id,
               tradingAccountId,
@@ -539,7 +550,8 @@ export async function syncTrackedPositionsForAccountUnlocked(
               side: position.side,
               openedAt,
               securityId: security.id,
-              expectedOrderIntentId,
+              ...(expectedOrderIntentId !== undefined && { expectedOrderIntentId }),
+              ...(persistedClientOrderId !== undefined && { persistedClientOrderId }),
               expectedSubscriptionId: localOrigin.subscriptionId,
               expectedTradingAccountSubscriptionId: localOrigin.tradingAccountSubscriptionId,
             });
@@ -575,7 +587,7 @@ export async function syncTrackedPositionsForAccountUnlocked(
             },
           });
 
-          return provenanceSource === "local_order_intent"
+          return origin && localOrigin
             ? { ...createdPosition, subscriptionId: initialResolution.subscriptionId,
                 tradingAccountSubscriptionId: provenanceTradingAccountSubscriptionId }
             : createdPosition;

@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   requireEntryExposureClaim: vi.fn(),
   requireExecutableEntryExposureClaim: vi.fn(),
   releaseUnsubmittedEntryExposureClaim: vi.fn(),
+  lockEntryExposureForIntent: vi.fn(),
   prepareEntryBrokerDispatch: vi.fn(),
   authorizeDispatch: vi.fn(),
   localDispatchEvidenceCount: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock('./entry-exposure-claim.service.js', () => ({
   requireEntryExposureClaim: mocks.requireEntryExposureClaim,
   requireExecutableEntryExposureClaim: mocks.requireExecutableEntryExposureClaim,
   releaseUnsubmittedEntryExposureClaim: mocks.releaseUnsubmittedEntryExposureClaim,
+  lockEntryExposureForIntent: mocks.lockEntryExposureForIntent,
 }));
 
 vi.mock('../integrations/alpaca/orders.adapter.js', () => ({
@@ -194,7 +196,10 @@ describe('place order service entry decision attribution', () => {
     mocks.buildClientOrderId.mockReturnValue('client-101');
     mocks.createOrderIntent.mockResolvedValue({ id: 55 });
     // No rollout row is visible, so market-policy enforcement is inactive (Phase 3C.0 admission).
-    mocks.transaction.mockImplementation((callback) => callback({ $queryRaw: vi.fn(async () => []) }));
+    mocks.transaction.mockImplementation((callback) => callback({
+      $queryRaw: vi.fn(async () => []),
+      orderIntent: { updateMany: vi.fn(async () => ({ count: 1 })) },
+    }));
     mocks.acquireEntryExposureClaim.mockImplementation(async (args) => ({
       intent: await args.createIntent(), duplicate: false, claimId: 1,
     }));
