@@ -41,6 +41,7 @@ vi.mock('./positions.service.js', () => ({
 
 vi.mock('./entry-exposure-claim.service.js', () => ({
   attachEntryExposureClaimToPosition: mocks.attachEntryExposureClaimToPosition,
+  lockPositionExposure: vi.fn(),
   releaseEntryExposureClaimForClosedPosition: mocks.releaseEntryExposureClaimForClosedPosition,
 }));
 
@@ -229,7 +230,7 @@ describe('position tracking subscription recovery', () => {
     mocks.trackedPositionFindFirst.mockResolvedValue(null);
     mocks.subscriptionFindUnique.mockResolvedValue({ id: 22, strategyId: 5, exitManagementMode: 'EXTERNAL_SIGNAL' });
     mocks.resolveTrackedPositionSubscription.mockResolvedValue({ status: 'resolved', source: 'local_order_intent',
-      subscriptionId: 22, tradingAccountSubscriptionId: 44, subscriptionKey: 'dia', evidence: {} });
+      subscriptionId: 22, tradingAccountSubscriptionId: 44, subscriptionKey: 'dia', evidence: { orderIntentId: 55 } });
     mocks.linkLocalEntryOwnershipInTransaction.mockResolvedValue(true);
     mockCreationTransaction();
     const result = await syncTrackedPositions();
@@ -249,7 +250,7 @@ describe('position tracking subscription recovery', () => {
     mocks.trackedPositionFindFirst.mockResolvedValue(null);
     mocks.subscriptionFindUnique.mockResolvedValue({ id: 22, strategyId: 5, exitManagementMode: 'EXTERNAL_SIGNAL' });
     mocks.resolveTrackedPositionSubscription.mockResolvedValue({ status: 'resolved', source: 'local_order_intent',
-      subscriptionId: 22, tradingAccountSubscriptionId: 44, subscriptionKey: 'dia', evidence: {} });
+      subscriptionId: 22, tradingAccountSubscriptionId: 44, subscriptionKey: 'dia', evidence: { orderIntentId: 55 } });
     mocks.linkLocalEntryOwnershipInTransaction.mockResolvedValue(false);
     mocks.linkLocalEntryOwnership.mockResolvedValue(false);
     mockCreationTransaction();
@@ -265,7 +266,7 @@ describe('position tracking subscription recovery', () => {
   it('never re-derives or rewrites exit ownership when recovering an already-open position, regardless of the Subscription\'s current mode (E/F)', async () => {
     const openedAt = new Date('2026-06-16T15:00:00.000Z');
     const existing = {
-      id: 101, broker: 'alpaca', symbol: 'DIA', side: 'long', status: 'open', tradingAccountId: 1, openedAt,
+      id: 101, broker: 'alpaca', symbol: 'DIA', side: 'long', status: 'open', tradingAccountId: 1, securityId: 11, openedAt,
       subscriptionId: 22, tradingAccountSubscriptionId: 44, configSnapshotJson: {},
     };
     mocks.trackedPositionFindFirst.mockResolvedValue(existing);
@@ -343,6 +344,7 @@ describe('position tracking subscription recovery', () => {
       side: 'long',
       status: 'open',
       tradingAccountId: 1,
+      securityId: 11,
       openedAt,
       subscriptionId: null,
       tradingAccountSubscriptionId: null,

@@ -162,6 +162,73 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     return g.decisionId;
   }
 
+  async function observePosition(g: Pick<Ready, 'target'>) {
+    const positions = await import('../../services/positions.service.js');
+    const polling = await import('../../services/adaptive-polling.service.js');
+    const { syncTrackedPositionsForAccountUnlocked } = await import('../../services/position-tracking.service.js');
+    // A position response is account-wide. Keep existing fixture positions
+    // visible so polling this target cannot trigger their broker close reads.
+    const existing = await svc.prisma.trackedPosition.findMany({
+      where: { tradingAccountId: paperId, status: { in: ['open', 'closing'] } },
+      select: { symbol: true },
+    });
+    const symbols = new Set([g.target.symbol, ...existing.map((position) => position.symbol)]);
+    const positionSpy = vi.spyOn(positions, 'getNormalizedPositions').mockResolvedValue([...symbols].map(symbol => ({
+      broker: 'alpaca', assetId: 'fixture', symbol, side: 'long', qty: 1,
+      avgEntryPrice: 100, currentPrice: 100, marketValue: 100, costBasis: 100, unrealizedPnL: 0, unrealizedPnLPct: 0,
+    })));
+    const evaluatedAt = new Date();
+    const pollingSpy = vi.spyOn(polling.adaptivePollingCoordinator, 'getDecision').mockResolvedValue({
+      workerKey: 'tracked_position_sync', due: true, forced: false, forceReason: null,
+      reason: 'startup_due', mode: 'market_open_active', marketState: 'open',
+      localActivity: {
+        submittedOrderCount: 0, submittingOrderCount: 0, nonterminalBrokerOrderCount: 0,
+        openPositionCount: existing.length, closingPositionCount: 0, activeExitCount: 0,
+        activeProtectiveOrderCount: 0, evaluatedAt,
+      },
+      effectiveIntervalMs: 15_000, evaluatedAt, lastAttemptAt: null, lastSuccessAt: null,
+      nextDueAt: null, marketSessionDegraded: false, marketSessionError: null, marketSessionSnapshot: null,
+    });
+    try {
+      return await syncTrackedPositionsForAccountUnlocked(paperId, 'PAPER');
+    } finally {
+      pollingSpy.mockRestore();
+      positionSpy.mockRestore();
+    }
+  }
+
+  async function lockPositionExposureGate(g: Pick<Ready, 'target'>) {
+    const gate = await connect();
+    await gate.query('BEGIN');
+    await gate.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`entry-exposure:${paperId}:${g.target.securityId}`]);
+    return gate;
+  }
+
+  it('serializes marked C2 acquisition with observed position creation', async () => {
+    const g = await admitted('cp1-c2-position');
+    await db.query(`UPDATE "OrderIntent" SET status='pending' WHERE id=$1`, [g.intentId]);
+    const gate = await lockPositionExposureGate(g);
+    let position: ReturnType<typeof observePosition> | undefined;
+    try {
+      const base = await waiters();
+      position = observePosition(g);
+      await untilWaiters(base + 1, 'position waits before creation');
+      const worker = Promise.allSettled([svc.worker.processTradingViewOrderIntentForC2(g.intentId)]);
+      await untilWaiters(base + 2, 'C2 queues behind the position observation');
+      await gate.query('COMMIT');
+      expect(await position).toMatchObject({ created: 1, symbolErrors: [] });
+      const [outcome] = await worker;
+      expect(outcome).toMatchObject({ status: 'fulfilled' });
+      expect(await svc.prisma.orderIntent.findUnique({ where: { id: g.intentId } })).toMatchObject({ trackedPositionId: null });
+      expect(await svc.prisma.entryExposureClaim.findUnique({ where: { id: g.claimId } })).toMatchObject({ trackedPositionId: null });
+      expect(await svc.prisma.brokerOrder.count({ where: { orderIntentId: g.intentId } })).toBe(0);
+      expect(await newDeadlocks()).toBe(0);
+    } finally {
+      await gate.query('ROLLBACK').catch(() => undefined);
+      await Promise.allSettled([position]);
+    }
+  }, 30_000);
+
   describe('C2 pre-pair recovery classification', () => {
     const classify = async (intentId: number, accountId = paperId) => {
       const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
@@ -1020,6 +1087,34 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
         expect(await snapshot(g)).toEqual(before);
       });
 
+      it('keeps marked claim attachment inert while withdrawal queues behind position sync', async () => {
+        const g = await setup('cp1-withdrawal-position');
+        await revoke(g);
+        const before = await snapshot(g);
+        const gate = await lockPositionExposureGate(g);
+        const contender = await connect();
+        const base = await waiters();
+        const position = observePosition(g);
+        let pending: Promise<PromiseSettledResult<Awaited<ReturnType<typeof withdraw>>>[]> | undefined;
+        try {
+          await untilWaiters(base + 1, 'position parks ahead of withdrawal');
+          pending = Promise.allSettled([withdraw(contender, g)]);
+          await untilWaiters(base + 2, 'withdrawal queues on exposure');
+          await gate.query('COMMIT');
+          expect(await position).toMatchObject({ created: 1, symbolErrors: [] });
+          expect(await pending).toEqual([expect.objectContaining({ status: 'fulfilled' })]);
+          expect(await snapshot(g)).toEqual({
+            intent: 'blocked', claim: 'RELEASED', version: String(Number(before.version) + 5),
+            resolutions: 1, events: before.events + 2,
+          });
+          expect(await svc.prisma.entryExposureClaim.findUnique({ where: { id: g.claimId } })).toMatchObject({ trackedPositionId: null });
+          expect(await newDeadlocks()).toBe(0);
+        } finally {
+          await gate.query('ROLLBACK').catch(() => undefined);
+          await Promise.allSettled([position, pending]);
+        }
+      }, 30_000);
+
       it('serializes two withdrawal attempts and allows later diagnostic fence movement', async () => {
         const g = await setup('duplicate-race',true);
         await revoke(g);
@@ -1172,6 +1267,37 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
         await expect(resolveWithdrawal(db,uncertain)).rejects.toThrow(/PRIOR_RESOLUTION_OR_DELIVERY_EVIDENCE/);
       });
     });
+    it.each(['F', 'P'] as const)('makes %s see a position committed by the first exposure-lock waiter', async (phase) => {
+      const g = await ready(`cp1-${phase}-position`, { decision: false });
+      if (phase === 'P') await svc.worker.finalizeTradingViewDispatch(g.intentId);
+      const before = await fenceNow(g.intentId);
+      const gate = await lockPositionExposureGate(g);
+      const base = await waiters();
+      const position = observePosition(g);
+      let protocol: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      try {
+        await untilWaiters(base + 1, 'position parks before the protocol');
+        protocol = Promise.allSettled<unknown>([phase === 'F'
+          ? svc.worker.finalizeTradingViewDispatch(g.intentId)
+          : insertSendPermission(g.intentId, before)]);
+        await untilWaiters(base + 2, `${phase} queues behind the position transaction`);
+        await gate.query('COMMIT');
+        expect(await position).toMatchObject({ created: 1, symbolErrors: [] });
+        const [result] = await protocol;
+        if (phase === 'P') {
+          expect(result).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/TRADINGVIEW_OPEN_POSITION_EXISTS/) }) });
+          expect(await fenceNow(g.intentId)).toBe(before);
+        } else {
+          expect(await svc.prisma.externalSignalBrokerDispatchConsumption.count({ where: { orderIntentId: g.intentId } })).toBe(0);
+        }
+        expect(await svc.prisma.entryExposureClaim.findUnique({ where: { id: g.claimId } })).toMatchObject({ trackedPositionId: null });
+        expect(await newDeadlocks()).toBe(0);
+      } finally {
+        await gate.query('ROLLBACK').catch(() => undefined);
+        await Promise.allSettled([position, protocol]);
+      }
+    }, 30_000);
+
     it('derives the exact effective deadline and advances the fence exactly once', async () => {
       const g = await ready('c3c-permission', { decision: false });
       await svc.worker.finalizeTradingViewDispatch(g.intentId);
@@ -1288,6 +1414,28 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
         throw error;
       }
     };
+
+    it('observes a position after waiting for in-flight A without advancing its fence', async () => {
+      const g = await ready('cp1-a-position', { decision: false });
+      await svc.worker.finalizeTradingViewDispatch(g.intentId);
+      await insertSendPermission(g.intentId, await fenceNow(g.intentId));
+      const before = await fenceNow(g.intentId);
+      const writer = await transactionA(g, 'resolution-first', { commit: false });
+      const base = await waiters();
+      const position = observePosition(g);
+      try {
+        await untilWaiters(base + 1, 'position waits for A graph locks');
+        await writer.client.query('COMMIT');
+        expect(await position).toMatchObject({ created: 1, symbolErrors: [] });
+        expect(await fenceNow(g.intentId)).toBe(before + 2);
+        expect(await svc.prisma.entryExposureClaim.findUnique({ where: { id: g.claimId } })).toMatchObject({ trackedPositionId: null });
+        expect(await svc.prisma.brokerActivity.count({ where: { orderIntentId: g.intentId } })).toBe(0);
+        expect(await newDeadlocks()).toBe(0);
+      } finally {
+        await writer.client.query('ROLLBACK').catch(() => undefined);
+        await Promise.allSettled([position]);
+      }
+    }, 30_000);
 
     it.each(['RepeatableRead', 'Serializable'] as const)('reads committed A evidence while native and Prisma %s snapshots remain stale', async isolationLevel => {
       const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');

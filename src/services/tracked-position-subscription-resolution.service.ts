@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 
 import { prisma } from '../db/prisma.js';
+import { attachEntryExposureClaimToPosition, lockPositionExposure } from './entry-exposure-claim.service.js';
 import { parseSubscriptionKeyFromClientOrderId } from './client-order-id.service.js';
 import {
   attributionEvidenceJson,
@@ -95,6 +96,7 @@ async function findLocalOpeningOrderIntent(db: LinkDb, args: {
       blockReason: null,
       createdAt: {
         gte: minutesBefore(args.openedAt, ENTRY_INTENT_LOOKBACK_MINUTES),
+        lte: args.openedAt,
       },
       OR: [
         { trackedPositionId: null },
@@ -128,6 +130,12 @@ async function findLocalOpeningOrderIntent(db: LinkDb, args: {
     take: 2,
   });
   return candidates.length === 1 ? candidates[0]! : null;
+}
+
+function hasPositiveFilledQuantity(raw: Prisma.JsonValue) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const qty = raw.filled_qty;
+  return (typeof qty === 'string' || typeof qty === 'number') && Number.isFinite(Number(qty)) && Number(qty) > 0;
 }
 
 function extractClientOrderIdFromRawBrokerJson(value: Prisma.JsonValue) {
@@ -467,6 +475,8 @@ type LocalEntryOwnershipArgs = {
   symbol: string;
   side: string;
   openedAt: Date;
+  securityId?: number;
+  expectedOrderIntentId?: number;
   expectedSubscriptionId?: number;
   expectedTradingAccountSubscriptionId?: number;
 };
@@ -476,7 +486,7 @@ type LocalEntryOwnershipArgs = {
 // window between lookup and the write it gates.
 async function resolveLinkableOrderIntent(db: LinkDb, args: LocalEntryOwnershipArgs) {
   const intent = await findLocalOpeningOrderIntent(db, args);
-  if (!intent) return null;
+  if (!intent || (args.expectedOrderIntentId !== undefined && intent.id !== args.expectedOrderIntentId)) return null;
 
   if (
     args.expectedSubscriptionId !== undefined &&
@@ -493,13 +503,55 @@ async function resolveLinkableOrderIntent(db: LinkDb, args: LocalEntryOwnershipA
 async function commitLocalEntryOwnershipLinkage(
   tx: LinkDb,
   intent: NonNullable<Awaited<ReturnType<typeof resolveLinkableOrderIntent>>>,
-  args: Pick<LocalEntryOwnershipArgs, 'trackedPositionId' | 'tradingAccountId'>,
+  args: LocalEntryOwnershipArgs,
 ) {
+  if (args.securityId !== undefined) {
+    // Keep a different active episode out of this linkage before taking an
+    // intent row lock. The observation path can diagnose its own claim.
+    const activeClaim = await tx.entryExposureClaim.findFirst({
+      where: { tradingAccountId: args.tradingAccountId, securityId: args.securityId, releasedAt: null },
+      select: { orderIntentId: true, trackedPositionId: true },
+    });
+    if (activeClaim && (
+      (activeClaim.orderIntentId !== null && activeClaim.orderIntentId !== intent.id) ||
+      (activeClaim.trackedPositionId !== null && activeClaim.trackedPositionId !== args.trackedPositionId)
+    )) return false;
+  }
   const linkedAt = new Date();
   await tx.$queryRaw`SELECT id FROM "TrackedPosition" WHERE id = ${args.trackedPositionId} FOR UPDATE`;
   await tx.$queryRaw`SELECT id FROM "OrderIntent" WHERE id = ${intent.id} FOR UPDATE`;
+  const rechecked = await resolveLinkableOrderIntent(tx, { ...args, expectedOrderIntentId: intent.id });
+  if (!rechecked || rechecked.externalSignalAccountCycleId != null ||
+    rechecked.subscriptionId !== intent.subscriptionId ||
+    rechecked.tradingAccountSubscriptionId !== intent.tradingAccountSubscriptionId) return false;
+  if (args.securityId !== undefined) {
+    if (rechecked.subscription?.securityId !== args.securityId ||
+      rechecked.tradingAccountSubscription?.subscriptionId !== rechecked.subscriptionId ||
+      !isCompatibleSubscription(rechecked.subscription, args)) return false;
+    const side = getOpenFillSide(args.side);
+    const exactOrders = rechecked.brokerOrders.filter((order) =>
+      order.securityId === args.securityId && order.tradingAccountId === args.tradingAccountId &&
+      order.broker === args.broker && order.symbol === args.symbol && order.side === side);
+    if (exactOrders.length === 0) return false;
+    const hasOrderFill = exactOrders.some((order) =>
+      ['filled', 'partially_filled'].includes(order.status) || hasPositiveFilledQuantity(order.rawBrokerJson));
+    if (!hasOrderFill) {
+      const activity = await tx.brokerActivity.findFirst({
+        where: {
+          orderIntentId: rechecked.id, tradingAccountId: args.tradingAccountId,
+          broker: args.broker, symbol: args.symbol, side, activityType: 'FILL', qty: { gt: 0 },
+          brokerOrderRecordId: { in: exactOrders.map((order) => order.id) },
+        },
+        select: { id: true },
+      });
+      if (!activity) return false;
+    }
+  }
+  intent = rechecked;
   const position = await tx.trackedPosition.findFirst({ where: { id: args.trackedPositionId, tradingAccountId: args.tradingAccountId } });
-  if (!position || (position.subscriptionId !== null && position.subscriptionId !== intent.subscriptionId) ||
+  if (!position || (args.securityId !== undefined &&
+    (position.securityId !== args.securityId || position.symbol !== args.symbol || position.broker !== args.broker ||
+      !['open', 'closing'].includes(position.status))) || (position.subscriptionId !== null && position.subscriptionId !== intent.subscriptionId) ||
     (position.tradingAccountSubscriptionId !== null && position.tradingAccountSubscriptionId !== intent.tradingAccountSubscriptionId)) return false;
   const conflicts = await Promise.all([
     tx.orderIntent.count({ where: { id: intent.id, trackedPositionId: { not: null }, NOT: { trackedPositionId: args.trackedPositionId } } }),
@@ -536,6 +588,12 @@ async function commitLocalEntryOwnershipLinkage(
     },
   });
   if (intentUpdate.count !== 1) throw new Error('OrderIntent ownership propagation did not affect exactly one row.');
+  if (args.securityId !== undefined) {
+    await attachEntryExposureClaimToPosition({
+      tx, tradingAccountId: args.tradingAccountId, securityId: args.securityId,
+      trackedPositionId: args.trackedPositionId, symbol: args.symbol, expectedOrderIntentId: intent.id,
+    });
+  }
   const expectedOrderCount = await tx.brokerOrder.count({ where: { orderIntentId: intent.id, tradingAccountId: args.tradingAccountId } });
   const orderUpdate = await tx.brokerOrder.updateMany({
     where: {
@@ -583,7 +641,16 @@ async function commitLocalEntryOwnershipLinkage(
 export async function linkLocalEntryOwnership(args: LocalEntryOwnershipArgs) {
   const intent = await resolveLinkableOrderIntent(prisma, args);
   if (!intent) return false;
-  return prisma.$transaction((tx) => commitLocalEntryOwnershipLinkage(tx, intent, args));
+  return prisma.$transaction(async (tx) => {
+    if (args.securityId !== undefined) {
+      await lockPositionExposure(tx, {
+        tradingAccountId: args.tradingAccountId, securityId: args.securityId, symbol: args.symbol,
+        ...(intent.subscriptionId !== null && { subscriptionId: intent.subscriptionId }),
+        ...(intent.tradingAccountSubscriptionId !== null && { tradingAccountSubscriptionId: intent.tradingAccountSubscriptionId }),
+      });
+    }
+    return commitLocalEntryOwnershipLinkage(tx, intent, args);
+  }, { isolationLevel: 'ReadCommitted' });
 }
 
 // Transaction-scoped entry point: resolves and commits inside the caller's own

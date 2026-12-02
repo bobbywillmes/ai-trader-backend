@@ -869,3 +869,49 @@ The classification and reason code retain their existing precedence.
   resolves it, even when the recovery classification is terminal. This endpoint
   preserves the accepted classification and grants no permission to send, retry,
   withdraw, or release exposure.
+
+
+### Phase 4A Execution Readiness Checkpoint 1
+
+Position polling owns the account-scoped `LIFECYCLE_MUTATION` session advisory lock
+through its public single-account and across-account entry points. Live acceptance
+verification holds the same session lock around its sequential submitted-order,
+broker-activity, position, and reconciliation calls. Those calls use their own
+transactions. The session lock is independent of the account/security exposure lock
+and does not serialize position creation with all entry writers.
+
+| Path | Before | Checkpoint 1 |
+| --- | --- | --- |
+| First long observation | Optimistic active lookup ? transaction recheck ? position insert ? exposure advisory lock inside attachment ? claim ? local position/intent linkage | Optimistic active lookup and broker attribution reads ? READ COMMITTED transaction ? account and relevant catalog rows ? exposure advisory lock ? authoritative active recheck ? reuse the winner or insert the position ? position row and exact intent row ? intent linkage ? claim and audit ? dependent broker/decision linkage and exit snapshot |
+| Existing open position | Update broker snapshot ? separate exposure/claim attachment ? separate local ownership recovery | Update broker snapshot ? local ownership recovery under catalog and exposure locks, linking intent before claim in one transaction ? serialized fallback observation for an already-linked or unattributed position |
+| Legacy order and fill ingestion | Submitted-order and broker-activity jobs share the outer lifecycle session lock. Full-fill propagation updates BrokerOrder before OrderIntent in its own transaction. | Same. The production session barrier prevents overlap with polling's local ownership propagation. The TradingView probe bypasses this session lock only to exercise the independent database boundary. |
+| Admission and marked C2 | Admission establishes the applicable rollout and exact identity before the exposure key and checks active positions/claims there. C2 takes rollout, frozen identity, exposure, intent, claim, then its dependent rows and fence. | Same. An observation uses the same exposure key and cannot claim a marked intent. |
+| F, P, A and withdrawal | The canonical transaction or trigger prelude takes rollout, frozen identity, exposure, intent, claim, then dependent rows and fence. | Same. The position writer has no rollout/fence dependency. It only takes catalog locks before exposure, and leaves marked intents, claims and evidence untouched. |
+| Account deactivation | Operational-state session lock ? risk configuration transaction ? account row FOR UPDATE ? assignment (LIVE) and pending intent updates ? unsubmitted claim release and audit | Same. Position persistence takes account key-share before exposure, so it waits behind deactivation before acquiring the exposure key. |
+| Recovery and reconciliation | Stale admission and terminal claim recovery take account/security exposure before their state-dependent intent/claim writes. Reconciliation uses the lifecycle session barrier and releases only against confirmed closed/no-exposure evidence. Historical operator repair has its own closed-position row work. | Same. Local linkage preserves the position-before-intent row ordering of historical position repair. Exact position identity and active claim ownership are checked again under the exposure lock. |
+
+Creation, verified local linkage, claim attachment and the position exit-ownership
+snapshot commit together. An exact local origin requires the same account, Security,
+broker, side, intent and compatible assignment with fill evidence. An intent created
+after the position's first observation cannot be recovered as its origin. Conflicting
+episode ownership is preserved for diagnosis. An unverified legacy claim that is
+still dispatchable is retained as unresolved. Broker exposure without a claim can
+still create an unresolved position-owned claim. A later verified link can attach
+an eligible legacy claim, but cannot change the position's frozen exit authority.
+
+The deterministic probes live in
+`entry-exposure-lifecycle.prisma.integration.test.ts` and
+`external-signal-c3b2-1-consumption-guard.integration.test.ts`. Run them on a disposable
+cluster with `RUN_ENTRY_EXPOSURE_PRISMA_TESTS=1` and `RUN_DATABASE_INTEGRITY_TESTS=1`.
+The position test joins `pg_locks` on the held advisory key and waits for both
+workers before releasing it. The intent-order probe takes the claim with
+`FOR UPDATE NOWAIT` while `pg_blocking_pids` confirms attachment is waiting on the
+intent. The TradingView probes gate on the same exposure key, read the database
+deadlock counter, and verify committed protocol evidence and exact fence deltas.
+An injected claim-event failure verifies rollback of the new position, intent
+link, broker order link, and exposure mutation before retry.
+
+Checkpoint 3 still needs a reviewed marked broker-evidence and lifecycle
+attribution path. The position observer registers account exposure while an
+inert marked claim exists, but cannot assign the position to that claim or
+supply evidence for send authorization.

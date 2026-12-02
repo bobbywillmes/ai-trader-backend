@@ -39,6 +39,7 @@ import { observeUnexpectedShortExposure } from "./unexpected-short-exposure.serv
 import { reconcileRemainingExposureCloseAfterPositionClosure } from "./remaining-exposure-close.service.js";
 import {
   attachEntryExposureClaimToPosition,
+  lockPositionExposure,
   releaseEntryExposureClaimForClosedPosition,
 } from "./entry-exposure-claim.service.js";
 import { openOrObserveOperationalAttention } from './operational-attention.service.js';
@@ -219,6 +220,14 @@ async function createSubscriptionResolutionEvent(args: {
   });
 }
 
+function resolvedLocalOrderIntentId(resolution: SubscriptionResolutionResult): number | undefined {
+  if (resolution.source !== "local_order_intent") return undefined;
+  const evidence = resolution.evidence;
+  if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) return undefined;
+  const id = (evidence as Record<string, unknown>).orderIntentId;
+  return typeof id === "number" ? id : undefined;
+}
+
 async function applySubscriptionResolution(args: {
   trackedPositionId: number;
   tradingAccountId: number;
@@ -227,6 +236,7 @@ async function applySubscriptionResolution(args: {
   side: string;
   openedAt: Date;
   currentSubscriptionId: number | null;
+  securityId: number | null;
   configSnapshotJson: Prisma.JsonValue | null;
   initialObservation: boolean;
   initialResolution?: SubscriptionResolutionResult;
@@ -242,6 +252,7 @@ async function applySubscriptionResolution(args: {
       symbol: args.symbol,
       side: args.side,
       openedAt: args.openedAt,
+      ...(args.securityId !== null && { securityId: args.securityId }),
       expectedSubscriptionId: args.currentSubscriptionId,
     });
     if (args.configSnapshotJson === null) {
@@ -281,17 +292,27 @@ async function applySubscriptionResolution(args: {
   }
 
   if (resolution.source === "local_order_intent") {
-    await linkLocalEntryOwnership({
+    const expectedOrderIntentId = resolvedLocalOrderIntentId(resolution);
+    const linked = expectedOrderIntentId !== undefined && await linkLocalEntryOwnership({
+      expectedOrderIntentId,
       trackedPositionId: args.trackedPositionId,
       tradingAccountId: args.tradingAccountId,
       broker: args.broker,
       symbol: args.symbol,
       side: args.side,
       openedAt: args.openedAt,
+      ...(args.securityId !== null && { securityId: args.securityId }),
       expectedSubscriptionId: resolution.subscriptionId,
-      expectedTradingAccountSubscriptionId:
-        resolution.tradingAccountSubscriptionId,
+      expectedTradingAccountSubscriptionId: resolution.tradingAccountSubscriptionId,
     });
+    if (!linked) {
+      const unresolved: SubscriptionResolutionResult = {
+        status: "unresolved", source: "unresolved", subscriptionId: null, subscriptionKey: null,
+        tradingAccountSubscriptionId: null, reason: "local_entry_origin_not_verified", evidence: resolution.evidence,
+      };
+      await createSubscriptionResolutionEvent({ ...args, result: unresolved });
+      return unresolved;
+    }
   } else {
     await prisma.trackedPosition.update({
       where: { id: args.trackedPositionId },
@@ -453,9 +474,19 @@ export async function syncTrackedPositionsForAccountUnlocked(
             subscriptionKey: null, tradingAccountSubscriptionId: null,
             reason: "origin_resolution_failed_at_position_creation", evidence: {} };
         }
+        const localOrigin = initialResolution.status === "resolved" &&
+          initialResolution.source === "local_order_intent" ? initialResolution : null;
+        const expectedOrderIntentId = resolvedLocalOrderIntentId(initialResolution);
         let positionCreated = false;
         let attachedClaim: { id: number; status: string; trackedPositionId: number | null; orderIntentId: number | null } | null = null;
         const created = await prisma.$transaction(async (tx) => {
+          await lockPositionExposure(tx, {
+            tradingAccountId, securityId: security.id, symbol: position.symbol,
+            ...(localOrigin && {
+              subscriptionId: localOrigin.subscriptionId,
+              tradingAccountSubscriptionId: localOrigin.tradingAccountSubscriptionId,
+            }),
+          });
           const rechecked = await tx.trackedPosition.findFirst({
             where: {
               broker: position.broker,
@@ -487,21 +518,6 @@ export async function syncTrackedPositionsForAccountUnlocked(
               securityId: security.id,
             },
           });
-          attachedClaim = await attachEntryExposureClaimToPosition({
-            tx,
-            tradingAccountId,
-            securityId: security.id,
-            trackedPositionId: createdPosition.id,
-            symbol: position.symbol,
-            expectedOrderIntentId: initialResolution.status === 'resolved' &&
-              initialResolution.source === 'local_order_intent' &&
-              typeof initialResolution.evidence === 'object' && initialResolution.evidence !== null &&
-              !Array.isArray(initialResolution.evidence) &&
-              typeof (initialResolution.evidence as Record<string, unknown>).orderIntentId === 'number'
-              ? (initialResolution.evidence as Record<string, number>).orderIntentId
-              : null,
-          });
-
           // EXTERNAL_SIGNAL ownership may only be frozen once originating
           // ownership is verified/committed in THIS transaction. A local-order
           // resolution whose final linkage does not commit here must leave the
@@ -514,7 +530,7 @@ export async function syncTrackedPositionsForAccountUnlocked(
           let provenanceSource: string | null = null;
           let provenanceTradingAccountSubscriptionId: number | null = null;
 
-          if (initialResolution.status === "resolved" && initialResolution.source === "local_order_intent") {
+          if (localOrigin && expectedOrderIntentId !== undefined) {
             const linked = await linkLocalEntryOwnershipInTransaction(tx, {
               trackedPositionId: createdPosition.id,
               tradingAccountId,
@@ -522,16 +538,18 @@ export async function syncTrackedPositionsForAccountUnlocked(
               symbol: position.symbol,
               side: position.side,
               openedAt,
-              expectedSubscriptionId: initialResolution.subscriptionId,
-              expectedTradingAccountSubscriptionId: initialResolution.tradingAccountSubscriptionId,
+              securityId: security.id,
+              expectedOrderIntentId,
+              expectedSubscriptionId: localOrigin.subscriptionId,
+              expectedTradingAccountSubscriptionId: localOrigin.tradingAccountSubscriptionId,
             });
             if (linked) {
-              origin = await tx.subscription.findUnique({ where: { id: initialResolution.subscriptionId },
+              origin = await tx.subscription.findUnique({ where: { id: localOrigin.subscriptionId },
                 select: { id: true, exitManagementMode: true, strategyId: true } });
               provenanceSource = initialResolution.source;
               provenanceTradingAccountSubscriptionId = initialResolution.tradingAccountSubscriptionId;
             }
-          } else if (initialResolution.status === "resolved" && initialResolution.source !== "unique_observer_fallback") {
+          } else if (initialResolution.status === "resolved" && initialResolution.source === "broker_client_order_id") {
             // Deterministic broker-fill-derived attribution is the resolution
             // itself, not a separate linkage step that can fail afterward.
             origin = await tx.subscription.findUnique({ where: { id: initialResolution.subscriptionId },
@@ -539,6 +557,11 @@ export async function syncTrackedPositionsForAccountUnlocked(
             provenanceSource = initialResolution.source;
             provenanceTradingAccountSubscriptionId = initialResolution.tradingAccountSubscriptionId;
           }
+
+          attachedClaim = await attachEntryExposureClaimToPosition({
+            tx, tradingAccountId, securityId: security.id, trackedPositionId: createdPosition.id,
+            symbol: position.symbol, expectedOrderIntentId,
+          });
 
           await tx.positionExitState.create({
             data: {
@@ -556,7 +579,7 @@ export async function syncTrackedPositionsForAccountUnlocked(
             ? { ...createdPosition, subscriptionId: initialResolution.subscriptionId,
                 tradingAccountSubscriptionId: provenanceTradingAccountSubscriptionId }
             : createdPosition;
-        });
+        }, { isolationLevel: "ReadCommitted" });
 
         existing = created;
         if (positionCreated) {
@@ -572,6 +595,7 @@ export async function syncTrackedPositionsForAccountUnlocked(
               side: created.side,
               openedAt: created.openedAt,
               currentSubscriptionId: created.subscriptionId,
+              securityId: created.securityId,
               configSnapshotJson:
                 created.configSnapshotJson as Prisma.JsonValue | null,
               initialObservation: true,
@@ -644,6 +668,8 @@ export async function syncTrackedPositionsForAccountUnlocked(
         }
       }
 
+      if (existing.securityId !== security.id) throw new Error("Tracked position security does not match broker symbol.");
+
       const updated = await prisma.trackedPosition.update({
         where: { id: existing.id },
         data: {
@@ -661,14 +687,6 @@ export async function syncTrackedPositionsForAccountUnlocked(
         },
       });
 
-      await prisma.$transaction((tx) => attachEntryExposureClaimToPosition({
-        tx,
-        tradingAccountId,
-        securityId: security.id,
-        trackedPositionId: updated.id,
-        symbol: updated.symbol,
-      }));
-
       updatedCount += 1;
       await ensurePositionExitState(updated.id);
 
@@ -680,6 +698,7 @@ export async function syncTrackedPositionsForAccountUnlocked(
         side: updated.side,
         openedAt: updated.openedAt,
         currentSubscriptionId: updated.subscriptionId,
+        securityId: updated.securityId,
         configSnapshotJson:
           updated.configSnapshotJson as Prisma.JsonValue | null,
         initialObservation: false,
@@ -687,6 +706,12 @@ export async function syncTrackedPositionsForAccountUnlocked(
         avgEntryPrice: updated.avgEntryPrice,
         environment,
       });
+      await prisma.$transaction(async (tx) => {
+        await lockPositionExposure(tx, { tradingAccountId, securityId: security.id, symbol: updated.symbol });
+        await attachEntryExposureClaimToPosition({
+          tx, tradingAccountId, securityId: security.id, trackedPositionId: updated.id, symbol: updated.symbol,
+        });
+      }, { isolationLevel: "ReadCommitted" });
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Unknown position sync error.";

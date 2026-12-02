@@ -149,9 +149,12 @@ describe('entry exposure admission claim', () => {
 
   it('retains a conflicting old claim as unresolved without throwing position creation away', async () => {
     const update = vi.fn().mockResolvedValue({ id: 91, status: 'UNRESOLVED', trackedPositionId: 70 });
+    const claim = { id: 91, status: 'POSITION_OPEN', trackedPositionId: 70, releasedAt: null };
     const db = tx({
+      trackedPosition: { findFirst: vi.fn().mockResolvedValue({ id: 71 }) },
       entryExposureClaim: {
-        findFirst: vi.fn().mockResolvedValue({ id: 91, status: 'POSITION_OPEN', trackedPositionId: 70 }),
+        findFirst: vi.fn().mockResolvedValue(claim),
+        findUnique: vi.fn().mockResolvedValue(claim),
         update,
       },
       entryExposureClaimEvent: { findFirst: vi.fn().mockResolvedValue(null) },

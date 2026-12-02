@@ -480,6 +480,28 @@ export function releasedByThisCall(claim: { releasedAt: Date | null; releaseReas
   return Boolean(claim?.releasedAt) && claim?.releaseReason === reason;
 }
 
+// Position writers enter before taking position or intent row locks. Acquire
+// the catalog FK locks up front, in the same relative order as dispatch.
+export async function lockPositionExposure(
+  tx: Prisma.TransactionClient,
+  args: { tradingAccountId: number; securityId: number; symbol: string;
+    subscriptionId?: number; tradingAccountSubscriptionId?: number },
+) {
+  const account = await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "TradingAccount" WHERE id = ${args.tradingAccountId} FOR KEY SHARE`;
+  if (!account.length) throw new Error('Position trading account no longer exists.');
+  if (args.tradingAccountSubscriptionId !== undefined) {
+    await tx.$queryRaw`SELECT id FROM "TradingAccountSubscription" WHERE id = ${args.tradingAccountSubscriptionId} FOR SHARE`;
+  }
+  if (args.subscriptionId !== undefined) {
+    await tx.$queryRaw`SELECT id FROM "Subscription" WHERE id = ${args.subscriptionId} FOR SHARE`;
+  }
+  const security = await tx.$queryRaw<Array<{ id: number }>>`
+    SELECT id FROM "Security" WHERE id = ${args.securityId} AND symbol = ${args.symbol} FOR SHARE`;
+  if (!security.length) throw new Error('Position security identity changed.');
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`entry-exposure:${args.tradingAccountId}:${args.securityId}`}, 0))::text`;
+}
+
+/** Caller already holds the position exposure lock. */
 export async function attachEntryExposureClaimToPosition(args: {
   tx: Prisma.TransactionClient;
   tradingAccountId: number;
@@ -488,20 +510,58 @@ export async function attachEntryExposureClaimToPosition(args: {
   symbol: string;
   expectedOrderIntentId?: number | null | undefined;
 }) {
-  await args.tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`entry-exposure:${args.tradingAccountId}:${args.securityId}`}, 0))::text`;
+  const position = await args.tx.trackedPosition.findFirst({
+    where: {
+      id: args.trackedPositionId, tradingAccountId: args.tradingAccountId,
+      securityId: args.securityId, symbol: args.symbol, status: { in: [...ACTIVE_POSITION_STATUSES] },
+    },
+    select: { id: true },
+  });
+  if (!position) throw new Error('Active position does not match the exposure identity.');
   const active = await args.tx.entryExposureClaim.findFirst({
     where: { tradingAccountId: args.tradingAccountId, securityId: args.securityId, releasedAt: null },
   });
   if (active) {
-    if (args.expectedOrderIntentId != null && active.orderIntentId !== args.expectedOrderIntentId) {
+    let hasVerifiedOrigin = false;
+    const conflictsWithOrigin = args.expectedOrderIntentId != null && active.orderIntentId !== null &&
+      active.orderIntentId !== args.expectedOrderIntentId;
+    if (active.orderIntentId != null) {
+      await args.tx.$queryRaw`SELECT id FROM "OrderIntent" WHERE id = ${active.orderIntentId} FOR UPDATE`;
+      const intent = await args.tx.orderIntent.findUnique({
+        where: { id: active.orderIntentId },
+        select: {
+          tradingAccountId: true, symbol: true, side: true, trackedPositionId: true,
+          externalSignalAccountCycleId: true, subscription: { select: { securityId: true } },
+        },
+      });
+      // Marked intents belong to their fenced lifecycle. Position observation
+      // cannot advance that lifecycle or append events to its claim.
+      if (!intent || intent.externalSignalAccountCycleId !== null) return active;
+      if (intent.tradingAccountId !== args.tradingAccountId || intent.symbol !== args.symbol || intent.side !== 'buy' ||
+        (intent.subscription && intent.subscription.securityId !== args.securityId)) return active;
+      hasVerifiedOrigin = intent.trackedPositionId === args.trackedPositionId;
+    }
+    await args.tx.$queryRaw`SELECT id FROM "EntryExposureClaim" WHERE id = ${active.id} FOR UPDATE`;
+    const current = await args.tx.entryExposureClaim.findUnique({ where: { id: active.id } });
+    if (!current || current.releasedAt || current.status !== active.status ||
+      current.trackedPositionId !== active.trackedPositionId) return current;
+    if (conflictsWithOrigin) {
       return markClaimUnresolved(active.id, 'POSITION_ATTACHMENT_ORDER_INTENT_CONFLICT', {
         claimedOrderIntentId: active.orderIntentId,
-        observedOrderIntentId: args.expectedOrderIntentId,
+        observedOrderIntentId: args.expectedOrderIntentId ?? null,
         observedTrackedPositionId: args.trackedPositionId,
-        tradingAccountId: args.tradingAccountId,
-        securityId: args.securityId,
-        symbol: args.symbol,
+        tradingAccountId: args.tradingAccountId, securityId: args.securityId, symbol: args.symbol,
       }, args.tx);
+    }
+    if (active.trackedPositionId === null && !hasVerifiedOrigin) {
+      // Observed exposure must prevent an unverified, still-dispatchable entry
+      // from progressing. Filled orders can await later exact attribution.
+      if (['ENTRY_PENDING', 'ENTRY_SUBMITTING', 'ADMISSION_BLOCKED'].includes(active.status)) {
+        return markClaimUnresolved(active.id, 'POSITION_ATTACHMENT_ORIGIN_UNVERIFIED', {
+          trackedPositionId: args.trackedPositionId, orderIntentId: active.orderIntentId,
+        }, args.tx);
+      }
+      return active;
     }
     if (active.status === 'UNRESOLVED') {
       const evidence = {
@@ -544,6 +604,7 @@ export async function attachEntryExposureClaimToPosition(args: {
         },
       });
     }
+    if (!hasVerifiedOrigin) return active;
     const attached = await args.tx.entryExposureClaim.updateMany({
       where: { id: active.id, status: active.status, trackedPositionId: active.trackedPositionId, releasedAt: null },
       data: {

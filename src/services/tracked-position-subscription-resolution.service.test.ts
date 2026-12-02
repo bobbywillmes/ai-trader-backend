@@ -94,7 +94,7 @@ describe('tracked position subscription resolution', () => {
     mocks.linkEntryDecisionToTrackedPosition.mockResolvedValue({ count: 1 });
     mocks.transaction.mockImplementation((callback) =>
       callback({
-        orderIntent: { updateMany: mocks.orderIntentUpdateMany, count: mocks.orderIntentCount },
+        orderIntent: { findMany: mocks.orderIntentFindMany, updateMany: mocks.orderIntentUpdateMany, count: mocks.orderIntentCount },
         trackedPosition: { updateMany: mocks.trackedPositionUpdateMany, findFirst: mocks.trackedPositionFindFirst },
         brokerOrder: { updateMany: mocks.brokerOrderUpdateMany, count: mocks.brokerOrderCount },
         brokerActivity: { updateMany: mocks.brokerActivityUpdateMany, count: mocks.brokerActivityCount },
