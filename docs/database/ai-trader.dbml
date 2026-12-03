@@ -604,10 +604,15 @@ Table TradingAccount {
   updatedAt DateTime [not null]
   externalSignalBrokerSendPermissions ExternalSignalBrokerSendPermission [not null]
   entryExposureClaimEvents EntryExposureClaimEvent [not null]
+  b1Attempts BrokerEvidenceAttempt [not null]
+  b1Facts BrokerEvidenceFact [not null]
+  b1Generations BrokerEvidenceGeneration [not null]
+  b1Diagnostics PositionQuantityDiagnostic [not null]
 
   indexes {
     (accountHolderUserId, broker, environment) [unique]
     (broker, environment, brokerAccountId) [unique]
+    (id, broker, environment, brokerAccountId) [unique]
   }
 }
 
@@ -1109,6 +1114,7 @@ Table Security {
   marketPolicyBrokerDispatchDecisions MarketPolicyBrokerDispatchDecision [not null]
   marketPolicyBrokerUnenforcedDispatches MarketPolicyBrokerUnenforcedDispatch [not null]
   externalSignalBrokerSendPermissions ExternalSignalBrokerSendPermission [not null]
+  b1Diagnostics PositionQuantityDiagnostic [not null]
 }
 
 Table MomentumUniverseMember {
@@ -2169,9 +2175,11 @@ Table TrackedPosition {
   trailingStopHwm Float
   trailingStopStopPrice Float
   trailingStopLastSyncedAt DateTime
+  b1Diagnostics PositionQuantityDiagnostic [not null]
 
   indexes {
     (id, tradingAccountId) [unique]
+    (id, tradingAccountId, securityId, openedAt, broker) [unique]
   }
 }
 
@@ -3174,6 +3182,12 @@ Table BrokerEvidenceAttempt {
   predecessorId String
   query Json [not null]
   startedAt DateTime [default: `now()`, not null]
+  account TradingAccount [not null]
+  predecessor BrokerEvidenceTerminal
+  terminal BrokerEvidenceTerminal
+  pages BrokerEvidencePage [not null]
+  generations BrokerEvidenceGeneration [not null]
+  observations PositionQuantityObservation [not null]
 }
 
 Table BrokerEvidencePage {
@@ -3187,6 +3201,8 @@ Table BrokerEvidencePage {
   requestedAt DateTime [not null]
   receivedAt DateTime [not null]
   metadata Json
+  attempt BrokerEvidenceAttempt [not null]
+  facts BrokerEvidencePageFact [not null]
 
   indexes {
     (attemptId, sequence) [pk]
@@ -3197,6 +3213,9 @@ Table BrokerEvidenceTerminal {
   attemptId String [pk]
   outcome EvidenceTerminalOutcome [not null]
   endedAt DateTime [default: `now()`, not null]
+  responseHash String
+  attempt BrokerEvidenceAttempt [not null]
+  successors BrokerEvidenceAttempt [not null]
 }
 
 Table BrokerEvidenceFact {
@@ -3209,6 +3228,9 @@ Table BrokerEvidenceFact {
   digest String [not null]
   facts Json [not null]
   observedAt DateTime [default: `now()`, not null]
+  account TradingAccount [not null]
+  pageFacts BrokerEvidencePageFact [not null]
+  generation BrokerEvidenceGeneration
 
   indexes {
     (accountId, brokerAccountId, namespace, environment, activityId, digest) [unique]
@@ -3222,6 +3244,10 @@ Table BrokerEvidenceGeneration {
   attemptId String
   evidence Json [not null]
   at DateTime [default: `now()`, not null]
+  factId BigInt [unique]
+  fact BrokerEvidenceFact
+  attempt BrokerEvidenceAttempt
+  account TradingAccount [not null]
 
   indexes {
     (accountId, version) [pk]
@@ -3235,6 +3261,11 @@ Table PositionQuantityDiagnostic {
   namespace String [not null]
   environment TradingAccountEnvironment [not null]
   openedAt DateTime [not null]
+  broker String [not null, default: 'alpaca']
+  position TrackedPosition [not null]
+  account TradingAccount [not null]
+  security Security [not null]
+  observations PositionQuantityObservation [not null]
 }
 
 Table PositionQuantityObservation {
@@ -3249,9 +3280,25 @@ Table PositionQuantityObservation {
   attributable Decimal
   aggregate Decimal
   observedAt DateTime [default: `now()`, not null]
+  contractVersion Int [not null, default: 1]
+  attempt BrokerEvidenceAttempt [not null]
+  diagnostic PositionQuantityDiagnostic [not null]
 
   indexes {
     (positionId, version) [pk]
+  }
+}
+
+Table BrokerEvidencePageFact {
+  attemptId String [not null]
+  sequence Int [not null]
+  ordinal Int [not null]
+  factId BigInt [not null]
+  page BrokerEvidencePage [not null]
+  fact BrokerEvidenceFact [not null]
+
+  indexes {
+    (attemptId, sequence, ordinal) [pk]
   }
 }
 
@@ -4636,3 +4683,33 @@ Ref: Subscription.strategyId > Strategy.id
 Ref: Subscription.exitProfileId > ExitProfile.id
 
 Ref: ExternalSignalDispatchFence.orderIntentId - OrderIntent.id [delete: Restrict]
+
+Ref: BrokerEvidenceAttempt.accountId > TradingAccount.id [delete: Restrict]
+
+Ref: BrokerEvidenceAttempt.predecessorId - BrokerEvidenceTerminal.attemptId [delete: Restrict]
+
+Ref: BrokerEvidencePage.attemptId > BrokerEvidenceAttempt.id [delete: Restrict]
+
+Ref: BrokerEvidenceTerminal.attemptId - BrokerEvidenceAttempt.id [delete: Restrict]
+
+Ref: BrokerEvidenceFact.accountId > TradingAccount.id [delete: Restrict]
+
+Ref: BrokerEvidenceGeneration.factId - BrokerEvidenceFact.id [delete: Restrict]
+
+Ref: BrokerEvidenceGeneration.attemptId > BrokerEvidenceAttempt.id [delete: Restrict]
+
+Ref: BrokerEvidenceGeneration.accountId > TradingAccount.id [delete: Restrict]
+
+Ref: PositionQuantityDiagnostic.(positionId, accountId, securityId, openedAt, broker) > TrackedPosition.(id, tradingAccountId, securityId, openedAt, broker) [delete: Restrict]
+
+Ref: PositionQuantityDiagnostic.accountId > TradingAccount.id [delete: Restrict]
+
+Ref: PositionQuantityDiagnostic.securityId > Security.id [delete: Restrict]
+
+Ref: PositionQuantityObservation.attemptId > BrokerEvidenceAttempt.id [delete: Restrict]
+
+Ref: PositionQuantityObservation.positionId > PositionQuantityDiagnostic.positionId [delete: Restrict]
+
+Ref: BrokerEvidencePageFact.(attemptId, sequence) > BrokerEvidencePage.(attemptId, sequence) [delete: Restrict]
+
+Ref: BrokerEvidencePageFact.factId > BrokerEvidenceFact.id [delete: Restrict]

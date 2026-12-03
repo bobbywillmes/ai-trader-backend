@@ -773,3 +773,8 @@ quantity integrity. Acquisition receipts attest only to observed REST traversal.
 UNVERIFIED, HELD and CLOSED have no ownership, claim or exit authority. Database
 guards exclude VERIFIED. Keep this path independent from the legacy activity
 importer and all execution workers. See docs/architecture/broker-evidence-b1.md.
+
+Checkpoint 1-R2-B1-R1 adds restrictive evidence relationships and database-derived
+diagnostic publication in migration 114. Keep raw response digests separate from
+normalized economic fact identity. Preserve account contradiction history across
+acquisitions and acquire B1 generation locks after exposure and dependent evidence.

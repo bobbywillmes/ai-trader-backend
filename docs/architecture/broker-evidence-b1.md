@@ -1,41 +1,57 @@
-﻿# B1 broker evidence
+# B1 broker evidence
 
-This dormant subsystem records REST observations. Exhaustion means a valid cursor chain
-ended in an empty response. It does not establish broker-final history, verified
-ownership, or permission to trade.
+B1 records broker REST acquisition observations through an explicitly supplied reader.
+The service is dormant. There is no startup, worker, API, or broker-write integration.
+Cursor exhaustion means a persisted cursor chain ended in an empty response.
+Provider-final history, verified ownership, and trading authority are always unproven.
 
-Account scope binds the local account, configured broker account identity, product and
-environment. Attempts freeze creation-time query bounds and filters. Pages retain opaque
-cursor lineage and ordered exact fact versions. Facts retain normalized decimal strings
-and a digest of the source observation. Conflicts retain both versions. Account generations
-invalidate older diagnostics. Position episodes use the exact tracked-position ID, account,
-security, broker and opening timestamp.
+Migration 114 adds restrictive references for the account, security, tracked-position
+episode, and intra-B1 history. It materializes each ordered page-to-fact reference and
+preserves historical payloads, hashes, versions, and event reasons. Existing orphans
+fail the upgrade. An account can rotate its configured broker identity, which makes
+diagnostics for the old identity stale and prevents new publication against that scope.
+The database indexes the configured identity so a key-share lock pins it during evidence
+publication. Positions and accounts without B1 references retain existing cleanup behavior.
 
-Diagnostic events are append-only. The latest version is the current local observation
-only while its position sample and account generation agree. Historical episodes start
-unverified. HELD records a discrepancy. CLOSED records local closure and is terminal.
-No state grants ownership or execution permission.
+The normalized economic identity is the account, broker account, namespace, environment,
+activity ID, and SHA-256 of the validated canonical fact. Decimal quantities are exact
+strings with redundant zeros removed. Incremental, cumulative, and remaining quantities
+are separate fields. Timezone-aware instants normalize to UTC and retain up to nine
+fractional digits. Side and activity codes and stock symbols use canonical case.
+Opaque activity, order, execution, and asset identifiers retain their exact values.
+Unsupported payload fields are excluded. Each page separately retains the SHA-256 of
+the original JSON representation, making raw formatting changes independently visible.
+Malformed responses retain only a digest and the terminal failure reason. New scans
+reuse economically identical pre-114 facts without rewriting their historical hashes.
 
-The acquisition service takes an explicit read capability. It is not registered with
-application startup, a worker, or a public route. Incomplete attempts preserve
-previously committed pages. The terminal event records caps, cursor stalls,
-interruption, provider errors, malformed responses, and observed inconsistency.
-Exact retries reference an earlier terminal attempt with matching scope and query.
-The caller can compare two exhausted attempts by supplying the predecessor; a
-missing fact becomes discrepancy evidence, with no inferred reversal.
+Terminal and fact inserts produce their authoritative account generation events in the
+same transaction. A rejected page also advances the generation immediately. Exhausted
+scans automatically compare earlier exhausted windows with matching filters where the
+observed activity falls within the shared interval. Outstanding contradiction,
+disappearance and rejected-page evidence remains visible across attempts. An ambiguous
+security attribution is treated conservatively at account scope. An older scan finishing
+later cannot erase a newer discrepancy. Failure after an attempt starts tries to seal it
+as INTERRUPTED in a fresh transaction. The account-scoped interrupt operation is idempotent
+and remains available if the database is unavailable during automatic recovery.
 
-Account generation events are an append-only counter. A newly inserted fact version
-and its generation event commit together. The service publishes missing-fact and
-failed-acquisition invalidations in the same transaction as the terminal event.
-The diagnostic event is itself the state/version publication. The episode identity
-row never changes. Position publication takes catalog, exposure and position locks
-before the account evidence generation lock. Inspection uses one read-only
-repeatable-read snapshot and reports stale sample, version or generation. Callers
-supply their diagnostic display freshness threshold. HELD remains diagnostic and
-is retained until local closure. Later account evidence remains inspectable after
-episode closure.
+PostgreSQL derives the diagnostic from the exact episode, terminal result, applicable
+bounds, account history, local attribution, and expected generation and version.
+An attributable quantity requires an unfiltered, non-superseded exhausted traversal
+covering the episode and an exhausted exact predecessor. Incomplete terminal evidence
+can publish UNVERIFIED with an explicit limitation and no attributable net.
+Known discrepancies yield HELD, which remains sticky until local closure. CLOSED is
+terminal. Pre-114 diagnostics remain inspectable and are stale under the revised contract.
+The read-only inspector checks current broker identity, attribution, position sample,
+supersession, account generation, and freshness against the database clock.
 
-Future prospective PAPER assurance needs an independently accepted isolation and
-freshness policy. M1 and any SELL boundary require separate review. No broker
-history completeness, position ownership, claim release or order permission is
-inferred from this subsystem.
+Publication takes account and security identity, exposure, position, intent and claim,
+dependent evidence, and then generation locks. Acquisition follows the compatible
+account, attempt, and generation order. Publication refuses entry from a transaction
+already holding a B1 generation lock. Terminal and diagnostic publication require
+READ COMMITTED so their post-lock checks can see concurrent commits. Display freshness
+remains caller-supplied and defaults to zero.
+
+The database establishes relationships and permitted classifications for persisted data.
+Ordinary constraints cannot cryptographically distinguish a fabricated provider response
+from an authentic one. The observed ledger grants no order permission, position ownership,
+claim release, or TradingView execution authority.

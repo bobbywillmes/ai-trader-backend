@@ -7,8 +7,8 @@ export type ManifestFunction = { language: string; volatility: string; kind: str
 export type ManifestTrigger = { function: string; enabled: string; timing: string; events: string; scope: string; when: string; columns: string; arguments: string; deferrable: boolean; initiallyDeferred: boolean; transitionTables: string };
 
 export const SECURITY_MANIFEST: { version: string; migration: string; functions: Record<string, ManifestFunction>; triggers: Record<string, ManifestTrigger> } = {
-  "version": "20261203120000_broker_evidence_observation",
-  "migration": "20261203120000_broker_evidence_observation",
+  "version": "20261203130000_broker_evidence_integrity",
+  "migration": "20261203130000_broker_evidence_integrity",
   "functions": {
     "assert_strategy_market_policy_prepared()": {
       "language": "plpgsql",
@@ -19,6 +19,15 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "result": "trigger",
       "bodySha256": "b92e4703c16e14b0d0da1539224170897dc729650a71e9f6eb253356f13803a6"
     },
+    "b1_attribution(account_id integer, position_id integer, security_id integer, position_symbol text)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "jsonb",
+      "bodySha256": "3b092a8138c88be49cf9760a6a5d6c5bbce5ba7e34d92ceaf7cd44ee9050c7d0"
+    },
     "b1_fact_generation()": {
       "language": "plpgsql",
       "volatility": "v",
@@ -26,7 +35,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "40d726717239e2ae2f9ae1988e8b05b80630b997ae2e10e4d576736f58e60a20"
+      "bodySha256": "2cae99abf4d0cb76fd4c1de62907a36ef6fb397ef1a558bf6887d650325215b6"
     },
     "b1_guard_attempt()": {
       "language": "plpgsql",
@@ -35,7 +44,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "4c1e200a87e3abaf3b9ce27108342a83ffd9eda3edf92baf5563f137b3deb08a"
+      "bodySha256": "e8505aaf54946e45536f7157dd332014aa849ba0945f50cdb48aa29799327373"
     },
     "b1_guard_diagnostic()": {
       "language": "plpgsql",
@@ -44,7 +53,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "5650a3637a1f40539cd0afd7a77884d063fdb24d6cd7bcf0fb6fbdb47e2a12f5"
+      "bodySha256": "0d9ad2798069be6396468cac1444662d71524ea9e1876cb82ac604ae6373c5f8"
     },
     "b1_guard_generation()": {
       "language": "plpgsql",
@@ -53,7 +62,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "58a8853809fd75c41b033da708e47fc96e40f4b455d7f36044546ceed1e73fb4"
+      "bodySha256": "d5f17ba239a404fd0830d1053d3e9c4622135ee4c975b6481469cf1bb19be3b2"
     },
     "b1_guard_traversal()": {
       "language": "plpgsql",
@@ -62,7 +71,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "7c86f11d553cd2ec54efec09def82e84673b47ef62da2771fb963d79cdd8fce1"
+      "bodySha256": "bd0ce913b1ca208452b3b212f709c167369d197b896b33012f8e2fcb93c8d363"
     },
     "b1_immutable()": {
       "language": "plpgsql",
@@ -72,6 +81,69 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "strict": false,
       "result": "trigger",
       "bodySha256": "0400de7015b230fb96f3d03afc5b3b0ab4806e3273e0adc34bc0d48e5cdd3796"
+    },
+    "b1_instant(value text)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "timestamp with time zone",
+      "bodySha256": "af52f44c6f46b01e98144b5ac92a67a823bae15d833fa50d6745022fb1165d13"
+    },
+    "b1_newer_covering_attempt(attempt_id uuid, opened_at timestamp without time zone, sampled_at timestamp without time zone)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "boolean",
+      "bodySha256": "0adc4ed0948415567dfa055cf53e7c11bad8e8c460f9ca8cb241cf4d7165bcca"
+    },
+    "b1_normalize_new_fact()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "bodySha256": "a5af4e6636bc47ad8a05c178d7b176e18fe69e0b2d310f21fc1615e9c1c48e41"
+    },
+    "b1_normalized_fact(value jsonb)": {
+      "language": "plpgsql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "jsonb",
+      "bodySha256": "7b304e041cd38cd0ac0e02f2dee94ff2a532e9434f72ec5ccc4953c1a514c759"
+    },
+    "b1_record_page_facts()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "bodySha256": "9ab1d4ed372af4b6e10243ec7af8301dc57759627116d5a284bbb584370b4077"
+    },
+    "b1_relevant_symbol(observed_symbol text, episode_symbol text)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "boolean",
+      "bodySha256": "ecd2eb33c9c977704161771283adfb662de11d19da2d94ccc8afff32261babb8"
+    },
+    "b1_terminal_generation()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "bodySha256": "714f37aab6ef033cb600cfc807e97e40c17a9923e513efd12bf17a5aebb7fd19"
     },
     "capture_order_intent_market_policy_coverage()": {
       "language": "plpgsql",
@@ -1656,6 +1728,19 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "initiallyDeferred": false,
       "transitionTables": "/"
     },
+    "BrokerEvidenceFact/b1_fact_normalize": {
+      "function": "b1_normalize_new_fact()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
     "BrokerEvidenceFact/b1_immutable": {
       "function": "b1_immutable()",
       "enabled": "O",
@@ -1760,6 +1845,58 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "initiallyDeferred": false,
       "transitionTables": "/"
     },
+    "BrokerEvidencePage/b1_page_facts": {
+      "function": "b1_record_page_facts()",
+      "enabled": "O",
+      "timing": "AFTER",
+      "events": "INSERT",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "BrokerEvidencePageFact/b1_immutable": {
+      "function": "b1_immutable()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "BrokerEvidencePageFact/b1_no_truncate": {
+      "function": "b1_immutable()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "BrokerEvidencePageFact/b1_page_fact": {
+      "function": "b1_record_page_facts()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
     "BrokerEvidenceTerminal/b1_immutable": {
       "function": "b1_immutable()",
       "enabled": "O",
@@ -1790,6 +1927,19 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "function": "b1_guard_traversal()",
       "enabled": "O",
       "timing": "BEFORE",
+      "events": "INSERT",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "BrokerEvidenceTerminal/b1_terminal_generation": {
+      "function": "b1_terminal_generation()",
+      "enabled": "O",
+      "timing": "AFTER",
       "events": "INSERT",
       "scope": "ROW",
       "when": "",

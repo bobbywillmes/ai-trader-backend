@@ -941,6 +941,11 @@ model TradingAccount {
   @@index([status])
   @@index([tradingEnabled])
   @@index([killSwitchEnabled])
+  b1Attempts BrokerEvidenceAttempt[]
+  b1Facts BrokerEvidenceFact[]
+  b1Generations BrokerEvidenceGeneration[]
+  b1Diagnostics PositionQuantityDiagnostic[]
+  @@unique([id, broker, environment, brokerAccountId], map: "TradingAccount_b1_broker_identity_key")
 }
 
 enum LifecycleRepairType {
@@ -1660,6 +1665,7 @@ model Security {
 
   @@index([enabled])
   @@index([assetType])
+  b1Diagnostics PositionQuantityDiagnostic[]
 }
 
 enum MomentumUniverseReason {
@@ -3197,6 +3203,8 @@ model TrackedPosition {
   @@index([tradingAccountSubscriptionId])
   @@index([tradingAccountId, tradingAccountSubscriptionId])
   @@index([tradingAccountSubscriptionId, status])
+  b1Diagnostics PositionQuantityDiagnostic[]
+  @@unique([id, tradingAccountId, securityId, openedAt, broker], map: "TrackedPosition_b1_episode_key")
 }
 
 // Append-only classification evidence. The effective decision is the single chain
@@ -4500,6 +4508,12 @@ model BrokerEvidenceAttempt {
   predecessorId   String?  @db.Uuid
   query           Json
   startedAt       DateTime @default(now())
+  account TradingAccount @relation(fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  predecessor BrokerEvidenceTerminal? @relation("B1Predecessor", fields: [predecessorId], references: [attemptId], onDelete: Restrict, onUpdate: Restrict)
+  terminal BrokerEvidenceTerminal? @relation("B1Terminal")
+  pages BrokerEvidencePage[]
+  generations BrokerEvidenceGeneration[]
+  observations PositionQuantityObservation[]
 }
 
 model BrokerEvidencePage {
@@ -4515,12 +4529,17 @@ model BrokerEvidencePage {
   metadata      Json?
 
   @@id([attemptId, sequence])
+  attempt BrokerEvidenceAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  facts BrokerEvidencePageFact[]
 }
 
 model BrokerEvidenceTerminal {
   attemptId   String                  @id @db.Uuid
   outcome     EvidenceTerminalOutcome
   endedAt     DateTime                @default(now())
+  responseHash String?
+  attempt BrokerEvidenceAttempt @relation("B1Terminal", fields: [attemptId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  successors BrokerEvidenceAttempt[] @relation("B1Predecessor")
 }
 
 model BrokerEvidenceFact {
@@ -4535,6 +4554,9 @@ model BrokerEvidenceFact {
   observedAt      DateTime @default(now())
 
   @@unique([accountId, brokerAccountId, namespace, environment, activityId, digest], map: "BrokerEvidenceFact_identity_key")
+  account TradingAccount @relation(fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  pageFacts BrokerEvidencePageFact[]
+  generation BrokerEvidenceGeneration?
 }
 
 model BrokerEvidenceGeneration {
@@ -4546,6 +4568,10 @@ model BrokerEvidenceGeneration {
   at        DateTime @default(now())
 
   @@id([accountId, version])
+  factId BigInt? @unique
+  fact BrokerEvidenceFact? @relation(fields: [factId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  attempt BrokerEvidenceAttempt? @relation(fields: [attemptId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  account TradingAccount @relation(fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 }
 
 model PositionQuantityDiagnostic {
@@ -4555,6 +4581,11 @@ model PositionQuantityDiagnostic {
   namespace  String
   environment TradingAccountEnvironment
   openedAt   DateTime
+  broker String @default("alpaca")
+  position TrackedPosition @relation(fields: [positionId, accountId, securityId, openedAt, broker], references: [id, tradingAccountId, securityId, openedAt, broker], onDelete: Restrict, onUpdate: Restrict, map: "PositionQuantityDiagnostic_episode_fkey")
+  account TradingAccount @relation(fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  security Security @relation(fields: [securityId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  observations PositionQuantityObservation[]
 }
 
 model PositionQuantityObservation {
@@ -4571,4 +4602,19 @@ model PositionQuantityObservation {
   observedAt DateTime @default(now())
 
   @@id([positionId, version])
+  contractVersion Int @default(1)
+  attempt BrokerEvidenceAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  diagnostic PositionQuantityDiagnostic @relation(fields: [positionId], references: [positionId], onDelete: Restrict, onUpdate: Restrict)
+}
+
+model BrokerEvidencePageFact {
+  attemptId String @db.Uuid
+  sequence Int
+  ordinal Int
+  factId BigInt
+  page BrokerEvidencePage @relation(fields: [attemptId, sequence], references: [attemptId, sequence], onDelete: Restrict, onUpdate: Restrict)
+  fact BrokerEvidenceFact @relation(fields: [factId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([attemptId, sequence, ordinal])
+  @@index([factId])
 }
