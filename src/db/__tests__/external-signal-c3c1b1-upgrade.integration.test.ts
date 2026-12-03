@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from 'pg';
@@ -10,16 +10,19 @@ import { createDisposablePostgresDatabase, type DisposablePostgresDatabase } fro
 const ATOMIC_CONSUMPTION = '20261116120000_tradingview_atomic_send_consumption_foundation';
 const PERMISSION = '20261111120000_tradingview_send_permission_foundation';
 const ATOMIC_WITHDRAWAL = '20261127120000_tradingview_atomic_never_sent_withdrawal';
+const BROKER_EVIDENCE = '20261203120000_broker_evidence_observation';
 const enabled = process.env.RUN_DATABASE_INTEGRITY_TESTS === '1' && process.env.DATABASE_URL;
 
 (enabled ? describe : describe.skip).each([
   { baseline: PERMISSION, migration: ATOMIC_CONSUMPTION, count: 111 },
   { baseline: ATOMIC_CONSUMPTION, migration: ATOMIC_WITHDRAWAL, count: 112 },
+  { baseline: ATOMIC_WITHDRAWAL, migration: BROKER_EVIDENCE, count: 113 },
 ])('C3C upgrade to migration $count', ({ baseline, migration, count }) => {
   let disposable: DisposablePostgresDatabase;
   let scratch: string;
   let baselineConfig: string;
   let upgradeConfig: string;
+  let targetSchema: string;
   let db: Client;
   let historical: { intentId: number; claimId: number; fence: string; events: Array<{ id: number; eventType: string; evidenceJson: unknown; createdAt: Date }> };
 
@@ -45,6 +48,14 @@ const enabled = process.env.RUN_DATABASE_INTEGRITY_TESTS === '1' && process.env.
     baselineConfig = path.join(scratch, 'baseline.config.ts');
     upgradeConfig = path.join(scratch, 'upgrade.config.ts');
     const schema = path.resolve('prisma/schema.prisma').replaceAll('\\', '/');
+    targetSchema = schema;
+    if (count < 113) {
+      const currentSchema = await readFile(schema, 'utf8');
+      const evidenceSection = currentSchema.indexOf('\nenum EvidenceTerminalOutcome {');
+      expect(evidenceSection).toBeGreaterThan(0);
+      targetSchema = path.join(scratch, 'before-broker-evidence.prisma');
+      await writeFile(targetSchema, currentSchema.slice(0, evidenceSection));
+    }
     await writeFile(baselineConfig, `export default { schema: ${JSON.stringify(schema)}, migrations: { path: ${JSON.stringify(baselinePath.replaceAll('\\', '/'))} }, datasource: { url: process.env.DATABASE_URL } };\n`);
     await writeFile(upgradeConfig, `export default { schema: ${JSON.stringify(schema)}, migrations: { path: ${JSON.stringify(upgradePath.replaceAll('\\', '/'))} }, datasource: { url: process.env.DATABASE_URL } };\n`);
     const deployedBaseline = prisma(baselineConfig, 'migrate', 'deploy');
@@ -79,7 +90,7 @@ const enabled = process.env.RUN_DATABASE_INTEGRITY_TESTS === '1' && process.env.
   it('starts at the immediate predecessor', async () => {
     expect((await db.query(`SELECT count(*)::int n FROM "_prisma_migrations" WHERE finished_at IS NOT NULL`)).rows[0].n).toBe(count - 1);
     expect((await db.query(`SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY migration_name DESC LIMIT 1`)).rows[0].migration_name).toBe(baseline);
-    expect((await db.query(`SELECT count(*)::int n FROM information_schema.columns WHERE table_name='EntryExposureClaimEvent' AND column_name='externalSignalBrokerProtocol'`)).rows[0].n).toBe(count - 111);
+    expect((await db.query(`SELECT count(*)::int n FROM information_schema.columns WHERE table_name='EntryExposureClaimEvent' AND column_name='externalSignalBrokerProtocol'`)).rows[0].n).toBe(Math.min(1, count - 111));
     expect(historical.events.map(event => event.eventType)).toEqual(['ADAPTER_INVOCATION_STARTED', 'HISTORICAL_DIAGNOSTIC']);
   });
 
@@ -88,7 +99,7 @@ const enabled = process.env.RUN_DATABASE_INTEGRITY_TESTS === '1' && process.env.
     expect(deploy.status, `${deploy.stderr}\n${deploy.stdout}`).toBe(0);
     expect(deploy.stdout).toContain(migration);
     expect((await db.query(`SELECT count(*)::int n FROM "_prisma_migrations" WHERE finished_at IS NOT NULL`)).rows[0].n).toBe(count);
-    const drift = prisma(upgradeConfig, 'migrate', 'diff', '--from-config-datasource', '--to-schema', 'prisma/schema.prisma', '--exit-code');
+    const drift = prisma(upgradeConfig, 'migrate', 'diff', '--from-config-datasource', '--to-schema', targetSchema, '--exit-code');
     expect(drift.status, `${drift.stderr}\n${drift.stdout}`).toBe(0);
     expect(drift.stdout).toContain('No difference detected');
     expect((await db.query(`SELECT version::text FROM "ExternalSignalDispatchFence" WHERE "orderIntentId"=$1`, [historical.intentId])).rows[0].version).toBe(historical.fence);

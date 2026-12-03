@@ -3165,6 +3165,96 @@ Table ExternalSignalDispatchFence {
 direct inserts, updates, deletes and truncation). Application code never writes it; it only reads the version under lock.'
 }
 
+Table BrokerEvidenceAttempt {
+  id String [pk]
+  accountId Int [not null]
+  brokerAccountId String [not null]
+  namespace String [not null]
+  environment TradingAccountEnvironment [not null]
+  predecessorId String
+  query Json [not null]
+  startedAt DateTime [default: `now()`, not null]
+}
+
+Table BrokerEvidencePage {
+  attemptId String [not null]
+  sequence Int [not null]
+  requested String
+  next String
+  responseHash String [not null]
+  rejected Boolean [not null, default: false]
+  factIds BigInt[] [not null]
+  requestedAt DateTime [not null]
+  receivedAt DateTime [not null]
+  metadata Json
+
+  indexes {
+    (attemptId, sequence) [pk]
+  }
+}
+
+Table BrokerEvidenceTerminal {
+  attemptId String [pk]
+  outcome EvidenceTerminalOutcome [not null]
+  endedAt DateTime [default: `now()`, not null]
+}
+
+Table BrokerEvidenceFact {
+  id BigInt [pk, increment]
+  accountId Int [not null]
+  brokerAccountId String [not null]
+  namespace String [not null]
+  environment TradingAccountEnvironment [not null]
+  activityId String [not null]
+  digest String [not null]
+  facts Json [not null]
+  observedAt DateTime [default: `now()`, not null]
+
+  indexes {
+    (accountId, brokerAccountId, namespace, environment, activityId, digest) [unique]
+  }
+}
+
+Table BrokerEvidenceGeneration {
+  accountId Int [not null]
+  version BigInt [not null]
+  reason String [not null]
+  attemptId String
+  evidence Json [not null]
+  at DateTime [default: `now()`, not null]
+
+  indexes {
+    (accountId, version) [pk]
+  }
+}
+
+Table PositionQuantityDiagnostic {
+  positionId Int [pk]
+  accountId Int [not null]
+  securityId Int [not null]
+  namespace String [not null]
+  environment TradingAccountEnvironment [not null]
+  openedAt DateTime [not null]
+}
+
+Table PositionQuantityObservation {
+  attemptId String [not null]
+  positionId Int [not null]
+  version BigInt [not null]
+  generation BigInt [not null]
+  state QuantityDiagnosticState [not null]
+  reason String [not null]
+  sample Json [not null]
+  evidence Json [not null]
+  attributable Decimal
+  aggregate Decimal
+  observedAt DateTime [default: `now()`, not null]
+
+  indexes {
+    (positionId, version) [pk]
+  }
+}
+
 Enum ExternalSignalProvider {
   TRADINGVIEW
   TRENDSPIDER
@@ -3869,6 +3959,22 @@ Enum MarketPolicyBrokerDispatchDisposition {
   DISPATCH_AUTHORIZED
   DEFINITELY_NOT_SENT
   NOT_SENT_TECHNICAL_FAILURE
+}
+
+Enum EvidenceTerminalOutcome {
+  TRAVERSAL_EXHAUSTED
+  PAGE_CAP
+  CURSOR_STALLED
+  INTERRUPTED
+  PROVIDER_ERROR
+  MALFORMED
+  INCONSISTENT
+}
+
+Enum QuantityDiagnosticState {
+  UNVERIFIED
+  HELD
+  CLOSED
 }
 
 Ref: StrategySignalRevision.strategySignalBindingId > StrategySignalBinding.id [delete: Restrict]

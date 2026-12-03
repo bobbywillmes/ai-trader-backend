@@ -767,3 +767,9 @@ Phase C3C.1B.2B.2B.3B.2 adds a read-only, account-authorized related OA endpoint
 marked TradingView PAPER BUY intents. Producer-specific fingerprints require
 relational corroboration. Missing-local-order diagnostic events belong to the
 independent recovery read. See docs/architecture/operational-attention.md.
+
+Phase 4A Checkpoint 1-R2-B1 adds dormant broker-evidence acquisition and diagnostic
+quantity integrity. Acquisition receipts attest only to observed REST traversal.
+UNVERIFIED, HELD and CLOSED have no ownership, claim or exit authority. Database
+guards exclude VERIFIED. Keep this path independent from the legacy activity
+importer and all execution workers. See docs/architecture/broker-evidence-b1.md.

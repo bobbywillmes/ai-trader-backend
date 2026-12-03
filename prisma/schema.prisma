@@ -4474,3 +4474,101 @@ model ExternalSignalDispatchFence {
 
   orderIntent OrderIntent @relation(fields: [orderIntentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 }
+
+enum EvidenceTerminalOutcome {
+  TRAVERSAL_EXHAUSTED
+  PAGE_CAP
+  CURSOR_STALLED
+  INTERRUPTED
+  PROVIDER_ERROR
+  MALFORMED
+  INCONSISTENT
+}
+
+enum QuantityDiagnosticState {
+  UNVERIFIED
+  HELD
+  CLOSED
+}
+
+model BrokerEvidenceAttempt {
+  id              String   @id @db.Uuid
+  accountId       Int
+  brokerAccountId String
+  namespace       String
+  environment     TradingAccountEnvironment
+  predecessorId   String?  @db.Uuid
+  query           Json
+  startedAt       DateTime @default(now())
+}
+
+model BrokerEvidencePage {
+  attemptId     String   @db.Uuid
+  sequence      Int
+  requested     String?
+  next          String?
+  responseHash  String
+  rejected      Boolean @default(false)
+  factIds       BigInt[]
+  requestedAt   DateTime
+  receivedAt    DateTime
+  metadata      Json?
+
+  @@id([attemptId, sequence])
+}
+
+model BrokerEvidenceTerminal {
+  attemptId   String                  @id @db.Uuid
+  outcome     EvidenceTerminalOutcome
+  endedAt     DateTime                @default(now())
+}
+
+model BrokerEvidenceFact {
+  id              BigInt   @id @default(autoincrement())
+  accountId       Int
+  brokerAccountId String
+  namespace       String
+  environment     TradingAccountEnvironment
+  activityId      String
+  digest          String
+  facts           Json
+  observedAt      DateTime @default(now())
+
+  @@unique([accountId, brokerAccountId, namespace, environment, activityId, digest], map: "BrokerEvidenceFact_identity_key")
+}
+
+model BrokerEvidenceGeneration {
+  accountId Int
+  version   BigInt
+  reason    String
+  attemptId String?  @db.Uuid
+  evidence  Json
+  at        DateTime @default(now())
+
+  @@id([accountId, version])
+}
+
+model PositionQuantityDiagnostic {
+  positionId Int @id
+  accountId  Int
+  securityId Int
+  namespace  String
+  environment TradingAccountEnvironment
+  openedAt   DateTime
+}
+
+model PositionQuantityObservation {
+  attemptId  String @db.Uuid
+  positionId Int
+  version    BigInt
+  generation BigInt
+  state      QuantityDiagnosticState
+  reason     String
+  sample     Json
+  evidence   Json
+  attributable Decimal? @db.Decimal(38, 18)
+  aggregate    Decimal? @db.Decimal(38, 18)
+  observedAt DateTime @default(now())
+
+  @@id([positionId, version])
+}
