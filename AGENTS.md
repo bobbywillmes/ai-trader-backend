@@ -778,3 +778,10 @@ Checkpoint 1-R2-B1-R1 adds restrictive evidence relationships and database-deriv
 diagnostic publication in migration 114. Keep raw response digests separate from
 normalized economic fact identity. Preserve account contradiction history across
 acquisitions and acquire B1 generation locks after exposure and dependent evidence.
+
+
+Checkpoint 1-R2-B1-R2 compares exhausted account-wide acquisitions against all
+applicable durable B1 facts under the account generation lock. Source attempts may
+be filtered, failed, capped or still open. Use provider creation time or an accepted
+contained source window for scope. A late fact invalidates diagnostics without
+backdating a disappearance. Quantity diagnostics remain dormant and broker-inert.

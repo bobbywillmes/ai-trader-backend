@@ -7,8 +7,8 @@ export type ManifestFunction = { language: string; volatility: string; kind: str
 export type ManifestTrigger = { function: string; enabled: string; timing: string; events: string; scope: string; when: string; columns: string; arguments: string; deferrable: boolean; initiallyDeferred: boolean; transitionTables: string };
 
 export const SECURITY_MANIFEST: { version: string; migration: string; functions: Record<string, ManifestFunction>; triggers: Record<string, ManifestTrigger> } = {
-  "version": "20261203130000_broker_evidence_integrity",
-  "migration": "20261203130000_broker_evidence_integrity",
+  "version": "20261204140000_broker_evidence_cross_acquisition",
+  "migration": "20261204140000_broker_evidence_cross_acquisition",
   "functions": {
     "assert_strategy_market_policy_prepared()": {
       "language": "plpgsql",
@@ -44,7 +44,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "e8505aaf54946e45536f7157dd332014aa849ba0945f50cdb48aa29799327373"
+      "bodySha256": "5a19d0e7bfa17b2606f716b620c2b02cf9b7be1c5055adc7244dfea2c9b2c827"
     },
     "b1_guard_diagnostic()": {
       "language": "plpgsql",
@@ -53,7 +53,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "0d9ad2798069be6396468cac1444662d71524ea9e1876cb82ac604ae6373c5f8"
+      "bodySha256": "45d19c3d567672c2852adeb13cbe05f1a3131d4b3965061e1ad763803da2378d"
     },
     "b1_guard_generation()": {
       "language": "plpgsql",
@@ -62,7 +62,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "d5f17ba239a404fd0830d1053d3e9c4622135ee4c975b6481469cf1bb19be3b2"
+      "bodySha256": "81c6fa6a928bd5cfb347e1c0ae1f0aa769f0c81aaa010024bd3884d166f2f202"
     },
     "b1_guard_traversal()": {
       "language": "plpgsql",
@@ -71,7 +71,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "bd0ce913b1ca208452b3b212f709c167369d197b896b33012f8e2fcb93c8d363"
+      "bodySha256": "f3c82ba7eb769c5bdeba3f9d66514f520da7973c58024ff9314388b8367011ee"
     },
     "b1_immutable()": {
       "language": "plpgsql",
@@ -118,6 +118,15 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "result": "jsonb",
       "bodySha256": "7b304e041cd38cd0ac0e02f2dee94ff2a532e9434f72ec5ccc4953c1a514c759"
     },
+    "b1_query_instant(value text)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "numeric",
+      "bodySha256": "dc33eb87975091ade1954c5b85e409469d96bebfe8974ed69a40245981586a0b"
+    },
     "b1_record_page_facts()": {
       "language": "plpgsql",
       "volatility": "v",
@@ -125,7 +134,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "9ab1d4ed372af4b6e10243ec7af8301dc57759627116d5a284bbb584370b4077"
+      "bodySha256": "c50f47e16f8c9cc9d6552c3fcfc94d74afd4e8b4d33a158c92ae38bd44a0b130"
     },
     "b1_relevant_symbol(observed_symbol text, episode_symbol text)": {
       "language": "sql",
@@ -143,7 +152,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "714f37aab6ef033cb600cfc807e97e40c17a9923e513efd12bf17a5aebb7fd19"
+      "bodySha256": "0f11549f248a24c2d30eb9959307057b921e81b1cd621389ce8f9a3472c86ae8"
     },
     "capture_order_intent_market_policy_coverage()": {
       "language": "plpgsql",

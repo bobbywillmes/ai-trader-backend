@@ -133,17 +133,31 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
     await app.query(episode, [position, account, security]);
     const observation = `INSERT INTO "PositionQuantityObservation"
       ("attemptId","positionId",version,generation,state,reason,sample,evidence,attributable)
-      SELECT $1,id,1,2,'UNVERIFIED',$3,jsonb_build_object('status',status,'qty',qty,'lastSyncedAt',"lastSyncedAt",
+      SELECT $1,id,1,3,'UNVERIFIED',$3,jsonb_build_object('status',status,'qty',qty,'lastSyncedAt',"lastSyncedAt",
         'closedAt',"closedAt",'rawPositionJson',"rawPositionJson"),$4,$5 FROM "TrackedPosition" WHERE id=$2
       RETURNING state,evidence,attributable`;
     await expect(app.query(observation, [attempt, position, 'INCOMPLETE_ACQUISITION', { incomplete: false }, 10]))
       .rejects.toThrow('classification is database derived');
     expect((await app.query(observation, [attempt, position, 'DERIVE', {}, null])).rows[0])
       .toMatchObject({ state: 'HELD', evidence: { incomplete: true }, attributable: null });
-    for (const reason of ['TRAVERSAL_EXHAUSTED', 'FACT_VERSION_ADDED', 'ACTIVITY_DISAPPEARED']) {
+    for (const reason of ['TRAVERSAL_EXHAUSTED', 'FACT_VERSION_ADDED', 'PAGE_SCOPE_OBSERVED', 'ACTIVITY_DISAPPEARED']) {
       await expect(app.query(`INSERT INTO "BrokerEvidenceGeneration" ("accountId",version,reason,evidence)
-        VALUES ($1,3,$2,'{}')`, [account, reason])).rejects.toThrow('Invalid B1 generation cause');
+        VALUES ($1,4,$2,'{}')`, [account, reason])).rejects.toThrow('Invalid B1 generation cause');
     }
+    const comparison = randomUUID();
+    await app.query(`INSERT INTO "BrokerEvidenceAttempt" (id,"accountId","brokerAccountId",namespace,environment,query)
+      VALUES ($1,$2,$3,'ALPACA_TRADING','PAPER',$4)`, [comparison, account, symbol, providerQuery]);
+    await app.query(`INSERT INTO "BrokerEvidencePage" ("attemptId",sequence,"factIds","responseHash","requestedAt","receivedAt")
+      VALUES ($1,1,'{}',repeat('0',64),now(),now())`, [comparison]);
+    await app.query(`INSERT INTO "BrokerEvidenceTerminal" ("attemptId",outcome) VALUES ($1,'TRAVERSAL_EXHAUSTED')`, [comparison]);
+    expect((await app.query(`SELECT version, reason FROM "BrokerEvidenceGeneration" WHERE "accountId"=$1 ORDER BY version`, [account])).rows)
+      .toEqual([{ version: '1', reason: 'FACT_VERSION_ADDED' }, { version: '2', reason: 'PAGE_SCOPE_OBSERVED' },
+        { version: '3', reason: 'PAGE_CAP' }, { version: '4', reason: 'ACTIVITY_DISAPPEARED' }]);
+    const afterComparison = observation.replace('id,1,3', 'id,2,4');
+    await expect(app.query(afterComparison, [comparison, position, 'PROVIDER_COMPLETENESS_UNPROVEN', { conflict: false }, null]))
+      .rejects.toThrow('classification is database derived');
+    expect((await app.query(afterComparison, [comparison, position, 'DERIVE', {}, null])).rows[0])
+      .toMatchObject({ state: 'HELD', evidence: { disappearance: true, conflict: true }, attributable: null });
     await expect(app.query(`DELETE FROM "TradingAccount" WHERE id=$1`, [account])).rejects.toThrow(/foreign key/);
     await expect(app.query(`DELETE FROM "TrackedPosition" WHERE id=$1`, [position])).rejects.toThrow(/foreign key/);
     await expect(app.query(`UPDATE "TrackedPosition" SET "openedAt" = now() WHERE id=$1`, [position])).rejects.toThrow(/foreign key/);
@@ -152,7 +166,7 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
     await expect(app.query(`ALTER TABLE "PositionQuantityObservation" DISABLE TRIGGER ALL`)).rejects.toThrow(/must be owner/);
     await expect(app.query(`ALTER TYPE "QuantityDiagnosticState" ADD VALUE 'VERIFIED'`)).rejects.toThrow(/must be owner/);
     await app.query(`UPDATE "TradingAccount" SET "brokerAccountId"=$2 WHERE id=$1`, [account, randomUUID()]);
-    await expect(app.query(observation.replace('id,1,2', 'id,2,2'), [attempt, position, 'DERIVE', {}, null]))
+    await expect(app.query(observation.replace('id,1,3', 'id,3,4'), [attempt, position, 'DERIVE', {}, null]))
       .rejects.toThrow('Invalid B1 acquisition scope for diagnostic');
   });
 
@@ -244,7 +258,7 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
     it('audits the catalog: every application function pins exactly the trusted path, none is SECURITY DEFINER, ownership is unchanged', async () => {
       expect((await superDb.query(unpinnedFunctionsSql)).rows).toEqual([]);
       const counted = (await superDb.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE l.lanname='plpgsql')::int AS plpgsql, count(*) FILTER (WHERE p.prosecdef)::int AS definers, count(*) FILTER (WHERE pg_get_userbyid(p.proowner)<>'ai_trader_migrator')::int AS foreign_owner, count(*) FILTER (WHERE array_length(p.proconfig,1)<>1)::int AS extra_settings ${applicationFunctions}`)).rows[0];
-      expect(counted).toEqual({ total: 169, plpgsql: 153, definers: 0, foreign_owner: 0, extra_settings: 0 });
+      expect(counted).toEqual({ total: 170, plpgsql: 153, definers: 0, foreign_owner: 0, extra_settings: 0 });
     });
 
     it('closes nested name resolution: every application function that another application function calls is itself pinned', async () => {
@@ -916,7 +930,7 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
         const catalog = await readSecurityCatalog(rowsOf(sec) as never);
         const drift = compareWithManifest(catalog);
         expect(drift, 'regenerate with scripts/generate-database-security-manifest.ts after a migration changes a function or trigger').toEqual({ functionsChanged: [], functionsMissing: [], functionsUnreviewed: [], triggersChanged: [], triggersMissing: [], triggersUnreviewed: [] });
-        expect(Object.keys(SECURITY_MANIFEST.functions)).toHaveLength(169);
+        expect(Object.keys(SECURITY_MANIFEST.functions)).toHaveLength(170);
         for (const [table, trigger, fn] of CRITICAL_TRIGGERS) expect(SECURITY_MANIFEST.triggers[`${table}/${trigger}`], `${table}/${trigger}`).toMatchObject({ function: `${fn}()`, enabled: 'O', timing: expect.stringMatching(/^(BEFORE|AFTER)$/), scope: expect.stringMatching(/^(ROW|STATEMENT)$/) });
         expect(SECURITY_MANIFEST.migration).toBe((await sec.query(`SELECT migration_name FROM _prisma_migrations ORDER BY migration_name DESC LIMIT 1`)).rows[0].migration_name);
       });

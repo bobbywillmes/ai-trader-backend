@@ -189,25 +189,236 @@ describeDatabase('B1 broker evidence, PostgreSQL', () => {
     }
   });
 
+  async function openingOrder(f: Awaited<ReturnType<typeof fixture>>) {
+    const position = await db.trackedPosition.findUniqueOrThrow({ where: { id: f.positionId } });
+    const clientOrderId = randomUUID();
+    const intent = await db.orderIntent.create({ data: {
+      source: 'b1_evidence_fixture', symbol: f.symbol, side: 'buy', orderType: 'limit', timeInForce: 'gtc',
+      qty: 10, status: 'filled', clientOrderId, rawRequestJson: {}, createdAt: new Date('2025-12-29T00:00:00Z'),
+      tradingAccountId: f.accountId, trackedPositionId: f.positionId,
+    } });
+    await db.entryExposureClaim.create({ data: {
+      tradingAccountId: f.accountId, securityId: position.securityId, ownerKey: randomUUID(),
+      trackedPositionId: f.positionId, orderIntentId: intent.id, status: 'POSITION_OPEN',
+    } });
+    const owned = await db.brokerOrder.create({ data: {
+      orderIntentId: intent.id, broker: 'alpaca', brokerOrderId: 'owned-gtc', clientOrderId,
+      symbol: f.symbol, side: 'buy', status: 'filled', rawBrokerJson: { filled_qty: '10' },
+      securityId: position.securityId, tradingAccountId: f.accountId, trackedPositionId: f.positionId,
+    } });
+    return { position, intent, owned };
+  }
+
+  it.each(['cap', 'error', 'filtered', 'overlap'] as const)(
+    'compares a covering scan against a durable fill from %s', async variant => {
+      const f = await fixture();
+      const { owned } = await openingOrder(f);
+      const predecessor = await scan(f.accountId, [[]]);
+      const entry = { ...fill(f.symbol), id: 'x1', order_id: owned.brokerOrderId, cum_qty: '10',
+        created_at: '2026-01-01T13:00:00Z' };
+      let continuation!: () => void;
+      let resume!: () => void;
+      const waiting = new Promise<void>(resolve => { continuation = resolve; });
+      const resumed = new Promise<void>(resolve => { resume = resolve; });
+      const source = acquireBrokerEvidence(db, { async readPage(input) {
+        if (!input.pageToken) return [entry];
+        if (variant === 'error') throw new Error('fixture provider error');
+        if (variant === 'overlap') {
+          continuation();
+          await resumed;
+        }
+        return [];
+      } }, { accountId: f.accountId, maxPages: variant === 'cap' ? 1 : 2,
+        query: variant === 'filtered' ? { ...query, orderId: owned.brokerOrderId } : query });
+      let terminal;
+      try {
+        if (variant === 'overlap') await waiting;
+        else await source;
+        terminal = await scan(f.accountId, [[]], 1, predecessor.attemptId);
+      } finally {
+        resume();
+        await source;
+      }
+      const inspected = (await inspectQuantityEvidence(db, f))!;
+      const observation = await publishQuantityDiagnostic(db, { ...f, attemptId: terminal.attemptId,
+        expectedGeneration: inspected.generation, expectedSample: inspected.position.sample, expectedVersion: 0n });
+      const events = await db.brokerEvidenceGeneration.findMany({
+        where: { accountId: f.accountId }, orderBy: { version: 'asc' },
+      });
+      const snapshot = await inspectQuantityEvidence(db, f);
+      expect(events.at(-1)).toMatchObject({ attemptId: terminal.attemptId, reason: 'ACTIVITY_DISAPPEARED',
+        evidence: { disappeared: ['x1'], factVersions: [{ activityId: 'x1', sourceAttemptIds: [(await source).attemptId] }] } });
+      expect(observation).toMatchObject({ state: 'HELD', evidence: { conflict: true, disappearance: true } });
+      expect(snapshot?.outstandingConflict).toBe(true);
+    },
+  );
+
+  it('derives a missing expected opening BUY even with no historical fill', async () => {
+    const f = await fixture();
+    await openingOrder(f);
+    const incomplete = await scan(f.accountId, [new Error('unavailable')]);
+    let current = (await inspectQuantityEvidence(db, f))!;
+    const first = await publishQuantityDiagnostic(db, { ...f, attemptId: incomplete.attemptId,
+      expectedGeneration: current.generation, expectedSample: current.position.sample, expectedVersion: 0n });
+    expect(first).toMatchObject({ state: 'UNVERIFIED', reason: 'INCOMPLETE_ACQUISITION',
+      evidence: { expectedOpeningBuy: true, openingBuyObserved: false, disappearance: false } });
+    const complete = await scan(f.accountId, [[]]);
+    current = (await inspectQuantityEvidence(db, f))!;
+    expect(await publishQuantityDiagnostic(db, { ...f, attemptId: complete.attemptId,
+      expectedGeneration: current.generation, expectedSample: current.position.sample, expectedVersion: 1n }))
+      .toMatchObject({ state: 'HELD', reason: 'OBSERVED_QUANTITY_MISMATCH', attributable: null,
+        evidence: { expectedOpeningBuy: true, openingBuyObserved: false, mismatch: true, disappearance: false } });
+
+    const unknown = await fixture();
+    const unknownPredecessor = await scan(unknown.accountId, [[]]);
+    const unknownScan = await scan(unknown.accountId, [[]], 1, unknownPredecessor.attemptId);
+    current = (await inspectQuantityEvidence(db, unknown))!;
+    expect(await publishQuantityDiagnostic(db, { ...unknown, attemptId: unknownScan.attemptId,
+      expectedGeneration: current.generation, expectedSample: current.position.sample, expectedVersion: 0n }))
+      .toMatchObject({ state: 'UNVERIFIED', reason: 'OPENING_ENTRY_EVIDENCE_UNESTABLISHED',
+        evidence: { expectedOpeningBuy: false, openingBuyObserved: false } });
+  });
+
+  it('compares creation time, type and persisted broker identity independently of execution time', async () => {
+    const f = await fixture();
+    const unrelated = await fixture();
+    const acquire = (scope: typeof query & { activityTypes?: string[] }, rows: unknown[]) =>
+      acquireBrokerEvidence(db, { async readPage({ pageToken }) { return pageToken ? [] : rows; } },
+        { accountId: f.accountId, query: scope, maxPages: 1 });
+    const sourceQuery = { ...query, after: '2025-12-30T00:00:00Z', until: '2026-01-04T00:00:00Z' };
+    await acquire(sourceQuery, [{ ...fill(f.symbol), id: 'outside', created_at: '2026-01-03T12:00:00Z' }]);
+    await acquire(sourceQuery, [{ ...fill(f.symbol), id: 'unknown-creation' }]);
+    await acquire(sourceQuery, [{ id: 'dividend', activity_type: 'DIV', created_at: '2026-01-01T13:00:00Z' }]);
+    await acquire(sourceQuery, [{ ...fill(f.symbol), id: 'inside', created_at: '2026-01-01T13:00:00Z',
+      transaction_time: '2025-12-31T13:00:00Z' }]);
+    await scan(unrelated.accountId, [[{ ...fill(f.symbol), id: 'other-account', created_at: '2026-01-01T13:00:00Z' }]]);
+    await db.tradingAccount.update({ where: { id: f.accountId }, data: { brokerAccountId: 'old-' + f.symbol } });
+    await acquire(sourceQuery, [{ ...fill(f.symbol), id: 'old-broker', created_at: '2026-01-01T13:00:00Z' }]);
+    await db.tradingAccount.update({ where: { id: f.accountId }, data: { brokerAccountId: f.symbol, environment: 'LIVE' } });
+    await acquire(sourceQuery, [{ ...fill(f.symbol), id: 'live', created_at: '2026-01-01T13:00:00Z' }]);
+    await db.tradingAccount.update({ where: { id: f.accountId }, data: { environment: 'PAPER' } });
+    const typeQuery = { ...query, activityTypes: ['FILL'] };
+    const first = await acquire(typeQuery, []);
+    const second = await acquire(typeQuery, []);
+    const events = await db.brokerEvidenceGeneration.findMany({
+      where: { accountId: f.accountId, reason: 'ACTIVITY_DISAPPEARED' }, orderBy: { version: 'asc' },
+    });
+    expect(events.map(event => [event.attemptId, event.evidence])).toEqual([first, second].map(attempt => [
+      attempt.attemptId, expect.objectContaining({ disappeared: ['inside'] }),
+    ]));
+  });
+
+  it('canonicalizes predecessor bounds and activity-type sets while rejecting scope changes', async () => {
+    const f = await fixture();
+    const provider = { async readPage() { return []; } };
+    const first = await acquireBrokerEvidence(db, provider, { accountId: f.accountId, maxPages: 1,
+      query: { ...query, activityTypes: ['FILL', 'DIV'] } });
+    const input = { accountId: f.accountId, maxPages: 1, predecessorId: first.attemptId,
+      query: { ...query, after: '2025-12-31T19:00:00-05:00', until: '2026-01-02T00:00:00.000Z',
+        activityTypes: ['DIV', 'FILL', 'DIV'] } };
+    expect((await acquireBrokerEvidence(db, provider, input)).outcome).toBe('TRAVERSAL_EXHAUSTED');
+    for (const changed of [{ until: '2026-01-02T00:00:00.000000001Z' }, { activityTypes: ['FILL'] },
+      { orderId: 'owned-gtc' }, { pageSize: 2 }]) {
+      await expect(acquireBrokerEvidence(db, provider, { ...input, query: { ...input.query, ...changed } }))
+        .rejects.toThrow(/Invalid B1 predecessor/);
+    }
+  });
+
+  it('commits disappearance with its terminal and rejects a forged benign publication', async () => {
+    const f = await fixture();
+    await openingOrder(f);
+    const prior = await scan(f.accountId, [[]]);
+    await scan(f.accountId, [[{ ...fill(f.symbol), order_id: 'owned-gtc' }]]);
+    const compared = await db.brokerEvidenceAttempt.create({ data: { id: randomUUID(), accountId: f.accountId,
+      brokerAccountId: f.symbol, environment: 'PAPER', namespace: 'ALPACA_TRADING', predecessorId: prior.attemptId,
+      query: { ...query, endpoint: '/v2/account/activities', direction: 'asc', contract: 1 } } });
+    await db.brokerEvidencePage.create({ data: { attemptId: compared.id, sequence: 1,
+      responseHash: '0'.repeat(64), factIds: [], requestedAt: new Date(), receivedAt: new Date() } });
+    const data = { attemptId: compared.id, outcome: 'TRAVERSAL_EXHAUSTED' } as const;
+    const current = (await inspectQuantityEvidence(db, f))!;
+    await expect(db.$transaction(async tx => {
+      await tx.brokerEvidenceTerminal.create({ data });
+      expect(await tx.brokerEvidenceGeneration.count({ where: { attemptId: compared.id } })).toBe(1);
+      throw new Error('fixture rollback');
+    })).rejects.toThrow('fixture rollback');
+    expect(await db.brokerEvidenceTerminal.findUnique({ where: { attemptId: compared.id } })).toBeNull();
+    expect(await db.brokerEvidenceGeneration.count({ where: { attemptId: compared.id } })).toBe(0);
+    expect((await inspectQuantityEvidence(db, f))?.generation).toBe(current.generation);
+    await db.brokerEvidenceTerminal.create({ data });
+    await expect(publishQuantityDiagnostic(db, { ...f, attemptId: compared.id,
+      expectedGeneration: current.generation, expectedSample: current.position.sample, expectedVersion: 0n }))
+      .rejects.toThrow(/Stale quantity diagnostic version/);
+    await publishQuantityDiagnostic(db, { ...f, attemptId: compared.id,
+      expectedGeneration: current.generation + 1n, expectedSample: current.position.sample, expectedVersion: 0n });
+    await expect(db.$executeRaw`INSERT INTO "PositionQuantityObservation"
+      ("attemptId","positionId",version,generation,state,reason,sample,evidence)
+      VALUES (${compared.id}::uuid,${f.positionId},2,${current.generation + 1n},
+        'UNVERIFIED','PROVIDER_COMPLETENESS_UNPROVEN',${current.position.sample}::jsonb,'{"conflict":false}')`)
+      .rejects.toThrow(/classification is database derived/);
+  });
+
+  it('fences a fact that waits behind the earlier empty comparison without backdating disappearance', async () => {
+    const f = await fixture();
+    const initial = await scan(f.accountId, [[]]);
+    const current = (await inspectQuantityEvidence(db, f))!;
+    await publishQuantityDiagnostic(db, { ...f, attemptId: initial.attemptId, expectedGeneration: current.generation,
+      expectedSample: current.position.sample, expectedVersion: 0n });
+    const createAttempt = () => db.brokerEvidenceAttempt.create({ data: { id: randomUUID(), accountId: f.accountId,
+      brokerAccountId: f.symbol, environment: 'PAPER', namespace: 'ALPACA_TRADING',
+      query: { ...query, endpoint: '/v2/account/activities', direction: 'asc', contract: 1 } } });
+    const late = await createAttempt();
+    const comparison = await createAttempt();
+    await db.brokerEvidencePage.create({ data: { attemptId: comparison.id, sequence: 1,
+      responseHash: '0'.repeat(64), factIds: [], requestedAt: new Date(), receivedAt: new Date() } });
+    const comparer = new Client({ connectionString: disposable.url });
+    const writer = new Client({ connectionString: disposable.url });
+    await comparer.connect();
+    await writer.connect();
+    let writing: Promise<unknown> | undefined;
+    try {
+      const comparerPid = (await comparer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid as number;
+      const writerPid = (await writer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid as number;
+      await comparer.query('BEGIN');
+      await comparer.query(`INSERT INTO "BrokerEvidenceTerminal" ("attemptId",outcome)
+        VALUES ($1,'TRAVERSAL_EXHAUSTED')`, [comparison.id]);
+      await writer.query('BEGIN');
+      await writer.query('SELECT id FROM "TradingAccount" WHERE id=$1 FOR KEY SHARE', [f.accountId]);
+      await writer.query('SELECT id FROM "BrokerEvidenceAttempt" WHERE id=$1 FOR UPDATE', [late.id]);
+      await writer.query("SET statement_timeout = '8s'");
+      writing = writer.query(`INSERT INTO "BrokerEvidenceFact"
+        ("accountId","brokerAccountId",namespace,environment,"activityId",digest,facts)
+        VALUES ($1,$2,'ALPACA_TRADING','PAPER','opaque-id','',$3)`,
+      [f.accountId, f.symbol, { ...fill(f.symbol), created_at: '2026-01-01T13:00:00Z' }]).catch(error => error);
+      let waiting = false;
+      for (let tries = 0; !waiting && tries < 300; tries++) {
+        const [row] = await db.$queryRaw<Array<{ blocked: boolean }>>`
+          SELECT ${comparerPid} = ANY(pg_blocking_pids(${writerPid})) AS blocked`;
+        waiting = row?.blocked === true;
+        if (!waiting) await delay(10);
+      }
+      expect(waiting).toBe(true);
+      await comparer.query('COMMIT');
+      expect(await writing).toMatchObject({ rowCount: 1 });
+      await writer.query('COMMIT');
+      const fact = await db.brokerEvidenceFact.findFirstOrThrow({ where: { accountId: f.accountId } });
+      await db.brokerEvidencePage.create({ data: { attemptId: late.id, sequence: 1, next: fact.activityId,
+        responseHash: '0'.repeat(64), factIds: [fact.id], requestedAt: new Date(), receivedAt: new Date() } });
+      await db.brokerEvidenceTerminal.create({ data: { attemptId: late.id, outcome: 'PAGE_CAP' } });
+      expect(await db.brokerEvidenceGeneration.count({ where: { attemptId: comparison.id } })).toBe(0);
+      expect(await inspectQuantityEvidence(db, { ...f, maxObservationAgeMs: 60_000 })).toMatchObject({
+        stale: true, generation: current.generation + 2n,
+      });
+    } finally {
+      await comparer.end();
+      await writing;
+      await writer.end();
+    }
+  });
+
   it.each(['exact', 'manual-growth', 'offsetting-manual', 'partial-close', 'unsupported-adjustment'] as const)(
     'diagnoses %s from order-ID-only fills without granting ownership', async variant => {
       const f = await fixture();
-      const position = await db.trackedPosition.findUniqueOrThrow({ where: { id: f.positionId } });
-      const clientOrderId = randomUUID();
-      const intent = await db.orderIntent.create({ data: {
-        source: 'b1_evidence_fixture', symbol: f.symbol, side: 'buy', orderType: 'limit', timeInForce: 'gtc',
-        qty: 10, status: 'filled', clientOrderId, rawRequestJson: {}, createdAt: new Date('2025-12-29T00:00:00Z'),
-        tradingAccountId: f.accountId, trackedPositionId: f.positionId,
-      } });
-      await db.entryExposureClaim.create({ data: {
-        tradingAccountId: f.accountId, securityId: position.securityId, ownerKey: randomUUID(),
-        trackedPositionId: f.positionId, orderIntentId: intent.id, status: 'POSITION_OPEN',
-      } });
-      const owned = await db.brokerOrder.create({ data: {
-        orderIntentId: intent.id, broker: 'alpaca', brokerOrderId: 'owned-gtc', clientOrderId,
-        symbol: f.symbol, side: 'buy', status: 'filled', rawBrokerJson: { filled_qty: '10' },
-        securityId: position.securityId, tradingAccountId: f.accountId, trackedPositionId: f.positionId,
-      } });
+      const { position, intent, owned } = await openingOrder(f);
       const pages = [
         [{ ...fill(f.symbol, '4'), id: 'partial-a', order_id: 'owned-gtc', cum_qty: '4' }],
         [{ ...fill(f.symbol, '6'), id: 'partial-b', order_id: 'owned-gtc', cum_qty: '10' }],

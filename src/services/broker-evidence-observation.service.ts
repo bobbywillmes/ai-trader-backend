@@ -279,7 +279,7 @@ export async function inspectQuantityEvidence(db: PrismaClient, input: {
         identity.securityId !== position.securityId || identity.openedAt.getTime() !== position.openedAt.getTime() ||
         position.broker !== 'alpaca' || account.broker !== 'ALPACA' ||
         diagnosticAttempt?.brokerAccountId !== account.brokerAccountId || diagnosticAttempt?.environment !== account.environment ||
-        diagnostic.contractVersion !== 2 || diagnostic.generation !== generation ||
+        diagnostic.contractVersion !== 3 || diagnostic.generation !== generation ||
         canonical(published?.attribution) !== canonical(current?.attribution) ||
         published?.superseded !== current?.superseded ||
         canonical(diagnostic.sample) !== canonical(position.sample) ||
