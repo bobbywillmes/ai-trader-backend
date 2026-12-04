@@ -7,8 +7,8 @@ export type ManifestFunction = { language: string; volatility: string; kind: str
 export type ManifestTrigger = { function: string; enabled: string; timing: string; events: string; scope: string; when: string; columns: string; arguments: string; deferrable: boolean; initiallyDeferred: boolean; transitionTables: string };
 
 export const SECURITY_MANIFEST: { version: string; migration: string; functions: Record<string, ManifestFunction>; triggers: Record<string, ManifestTrigger> } = {
-  "version": "20261204140000_broker_evidence_cross_acquisition",
-  "migration": "20261204140000_broker_evidence_cross_acquisition",
+  "version": "20261204150000_broker_evidence_opening_fill_coverage",
+  "migration": "20261204150000_broker_evidence_opening_fill_coverage",
   "functions": {
     "assert_strategy_market_policy_prepared()": {
       "language": "plpgsql",
@@ -53,7 +53,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
-      "bodySha256": "45d19c3d567672c2852adeb13cbe05f1a3131d4b3965061e1ad763803da2378d"
+      "bodySha256": "f383088ce784409a32a615feabfaccfecf4163f74e50d68b811b907b41a62141"
     },
     "b1_guard_generation()": {
       "language": "plpgsql",
@@ -98,7 +98,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "boolean",
-      "bodySha256": "0adc4ed0948415567dfa055cf53e7c11bad8e8c460f9ca8cb241cf4d7165bcca"
+      "bodySha256": "083074e86e2a2e40946e918243582dabe7e45dd28253084965014c5e8407a046"
     },
     "b1_normalize_new_fact()": {
       "language": "plpgsql",

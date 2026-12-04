@@ -51,15 +51,38 @@ The account-scoped interrupt operation is idempotent.
 
 PostgreSQL derives the diagnostic from the exact episode, terminal result, applicable
 bounds, account history, local attribution, and expected generation and version.
-An attributable quantity requires an unfiltered, non-superseded exhausted traversal
-covering the episode and an exhausted exact predecessor. Predecessor comparison
-normalizes temporal bounds and activity type sets. A positive aggregate and an exact
-opening order relationship with no matching BUY in a complete covering scan produces
-HELD with OBSERVED_QUANTITY_MISMATCH. A complete comparison with no provable opening
-relationship can report OPENING_ENTRY_EVIDENCE_UNESTABLISHED. An incomplete traversal
-can publish UNVERIFIED with INCOMPLETE_ACQUISITION and no attributable net.
-Known discrepancies yield HELD, which remains sticky until local closure. CLOSED is
-terminal. Earlier diagnostic versions remain inspectable and are stale under version 3.
+Migration 116 uses diagnostic contract version 4. An exact opening claim, intent
+and broker order identify the expected opening BUY. The relationship alone supplies
+no execution or provider creation-time evidence. Local openedAt identifies the
+episode and supplies no lower bound for broker activity. Supersession compares query
+windows directly.
+
+Quantity attribution requires a non-superseded, unfiltered, exhausted traversal and
+an exhausted predecessor with the same normalized query, account, broker identity,
+namespace and environment. The opening BUY must be observed. Attributed fills must
+form contiguous cumulative intervals starting at zero per order, execute through
+the sampled position time, and be corroborated by the predecessor. Where creation
+time is supplied it must fall strictly inside the query bounds. Without it, the same
+immutable fact on both queries corroborates scope. A known attributable fill through
+the sample missing from the scan prevents quantity attribution. Provider-final history
+remains unproven.
+
+An absent BUY without independent execution evidence yields
+`OPENING_ENTRY_EVIDENCE_UNESTABLISHED`. Known omitted fills or insufficient
+corroboration yield `OPENING_ENTRY_COVERAGE_UNESTABLISHED` after an applicable
+exhausted traversal. A failed or superseded traversal yields `INCOMPLETE_ACQUISITION`
+absent separate concrete conflict. Only a corroborated quantity contradiction produces
+`OBSERVED_QUANTITY_MISMATCH`. Durable disappearance, conflicting economic versions,
+and independently observed mixed or unsupported activity still hold the diagnostic.
+CLOSED is terminal.
+
+Migration 116 changes no historical rows. Contract versions 1?3 remain inspectable
+and display as stale. Sticky HELD remains in force, including possible version-3 false
+holds. Any future operator reconciliation needs a separately reviewed append-only
+correction tied to the exact affected observation and acquisition, with explicit
+evidence excluding independent contradictions. The migration performs no automatic
+clearance or reopening.
+
 The read-only inspector checks current broker identity, attribution, position sample,
 supersession, account generation, and freshness against the database clock.
 
