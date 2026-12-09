@@ -3,12 +3,12 @@
 // The preflight compares the database under assessment with THIS file; it never derives the baseline from
 // that database. A migration that adds or replaces a function or trigger must regenerate it (an integration
 // test fails otherwise), which makes every such change an explicit, reviewable diff.
-export type ManifestFunction = { language: string; volatility: string; kind: string; securityDefiner: boolean; strict: boolean; result: string; bodySha256: string };
+export type ManifestFunction = { language: string; volatility: string; kind: string; securityDefiner: boolean; strict: boolean; result: string; configuration: string; bodySha256: string };
 export type ManifestTrigger = { function: string; enabled: string; timing: string; events: string; scope: string; when: string; columns: string; arguments: string; deferrable: boolean; initiallyDeferred: boolean; transitionTables: string };
 
 export const SECURITY_MANIFEST: { version: string; migration: string; functions: Record<string, ManifestFunction>; triggers: Record<string, ManifestTrigger> } = {
-  "version": "20261204150000_broker_evidence_opening_fill_coverage",
-  "migration": "20261204150000_broker_evidence_opening_fill_coverage",
+  "version": "20261204160000_prospective_paper_assurance_foundation",
+  "migration": "20261204160000_prospective_paper_assurance_foundation",
   "functions": {
     "assert_strategy_market_policy_prepared()": {
       "language": "plpgsql",
@@ -17,6 +17,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "b92e4703c16e14b0d0da1539224170897dc729650a71e9f6eb253356f13803a6"
     },
     "b1_attribution(account_id integer, position_id integer, security_id integer, position_symbol text)": {
@@ -26,6 +27,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "jsonb",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "3b092a8138c88be49cf9760a6a5d6c5bbce5ba7e34d92ceaf7cd44ee9050c7d0"
     },
     "b1_fact_generation()": {
@@ -35,6 +37,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "2cae99abf4d0cb76fd4c1de62907a36ef6fb397ef1a558bf6887d650325215b6"
     },
     "b1_guard_attempt()": {
@@ -44,6 +47,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "5a19d0e7bfa17b2606f716b620c2b02cf9b7be1c5055adc7244dfea2c9b2c827"
     },
     "b1_guard_diagnostic()": {
@@ -53,6 +57,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "f383088ce784409a32a615feabfaccfecf4163f74e50d68b811b907b41a62141"
     },
     "b1_guard_generation()": {
@@ -62,6 +67,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "81c6fa6a928bd5cfb347e1c0ae1f0aa769f0c81aaa010024bd3884d166f2f202"
     },
     "b1_guard_traversal()": {
@@ -71,6 +77,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "f3c82ba7eb769c5bdeba3f9d66514f520da7973c58024ff9314388b8367011ee"
     },
     "b1_immutable()": {
@@ -80,6 +87,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0400de7015b230fb96f3d03afc5b3b0ab4806e3273e0adc34bc0d48e5cdd3796"
     },
     "b1_instant(value text)": {
@@ -89,6 +97,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "timestamp with time zone",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "af52f44c6f46b01e98144b5ac92a67a823bae15d833fa50d6745022fb1165d13"
     },
     "b1_newer_covering_attempt(attempt_id uuid, opened_at timestamp without time zone, sampled_at timestamp without time zone)": {
@@ -98,6 +107,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "083074e86e2a2e40946e918243582dabe7e45dd28253084965014c5e8407a046"
     },
     "b1_normalize_new_fact()": {
@@ -107,6 +117,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "a5af4e6636bc47ad8a05c178d7b176e18fe69e0b2d310f21fc1615e9c1c48e41"
     },
     "b1_normalized_fact(value jsonb)": {
@@ -116,6 +127,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "jsonb",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "7b304e041cd38cd0ac0e02f2dee94ff2a532e9434f72ec5ccc4953c1a514c759"
     },
     "b1_query_instant(value text)": {
@@ -125,6 +137,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "numeric",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "dc33eb87975091ade1954c5b85e409469d96bebfe8974ed69a40245981586a0b"
     },
     "b1_record_page_facts()": {
@@ -134,6 +147,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "c50f47e16f8c9cc9d6552c3fcfc94d74afd4e8b4d33a158c92ae38bd44a0b130"
     },
     "b1_relevant_symbol(observed_symbol text, episode_symbol text)": {
@@ -143,6 +157,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "ecd2eb33c9c977704161771283adfb662de11d19da2d94ccc8afff32261babb8"
     },
     "b1_terminal_generation()": {
@@ -152,7 +167,338 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0f11549f248a24c2d30eb9959307057b921e81b1cd621389ce8f9a3472c86ae8"
+    },
+    "b2_account_configuration(account_id integer, epoch_id uuid)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "8e042469a63d74e6d2216d6447c6933deb7bd774a1a96d5a24640cef5b0dbf86"
+    },
+    "b2_advance_episode(account_id integer, position_id integer, security_id integer, opened_at timestamp without time zone, expected_event integer, expected_attempt integer, event_kind text)": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "integer",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "33149d862fabd9a68925e424f4f6366d49c08aed1ec1b5f7e49b0937dc9625e6"
+    },
+    "b2_apply_epoch_slot()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "a6ea369c79d46100165631620c2b92c66be88e2e5af1d66e6a02bb9f0fb70b87"
+    },
+    "b2_b1_account_contradiction(account_id integer, broker_account_number text, broker_namespace text, raw_generation bigint)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "9ad2ac9238cfae72e47efb17a3f5737f0b3d5c9eed5282a53fcac6ffd275775f"
+    },
+    "b2_b1_episode_eligible(account_id integer, position_id integer, security_id integer, opened_at timestamp without time zone, broker_account_number text, broker_namespace text, observation_version bigint, attempt_id uuid, raw_generation bigint, cutoff timestamp with time zone, max_observation_age_ms integer)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "ef4911bead3c6543f6aa4e7fd3087522231a5ac5aea80e1a05aff9c88e7d4371"
+    },
+    "b2_binary64(value double precision)": {
+      "language": "plpgsql",
+      "volatility": "i",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": true,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "c573db17d1dfae7412334a0da108fe5e8b7a4a54197354817e855fe6fd6cec34"
+    },
+    "b2_broker_activity_row_projection(row_id integer)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "5233beaf5c85a58e7ff2a74c5ba385260e18c0e4f50ce73a958737c303a8f990"
+    },
+    "b2_broker_order_row_projection(row_id integer)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "c2cf3d765efbe29c8201fe2b1f3363e4a0fdfbe63b7e825ece6b65006eeb7d89"
+    },
+    "b2_claim_row_projection(row_id integer)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "2ee5763ce61600a05ca6879e5715952afcaa96be0f134685b8de26ba01670705"
+    },
+    "b2_closure_identity_matches(epoch_id uuid)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "2769c6d5473ca1a506989f683fb8d3dfa81fe954ba2d5231c870ad05a326b28a"
+    },
+    "b2_credential_ciphertext_digest(api_key text, api_secret text, access_token text, refresh_token text)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "106ec9c1ee13a7250a71f88dbd07c41af067f7f1d33e065506a3eefd83a7717b"
+    },
+    "b2_credential_projection(account_id integer, configuration_revision text)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "2acb996a9066b016c6fb8e4f05ccb30cf072b0333a42986f211e1d5c9a06a7f3"
+    },
+    "b2_epoch_projection(account_id integer, epoch_id uuid)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "e68cb4e11ec101cd51a9c2491e5bd34ef4d84b0ddddc24a2ce46180e1c054fd3"
+    },
+    "b2_fixture_closure_authorized()": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "a93f6fb2233dc30abe9e8db212692c61f1098b4c5e2f0e7c8801f600a06956c3"
+    },
+    "b2_frame(value bytea)": {
+      "language": "sql",
+      "volatility": "i",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "3d9d8d0d20ee84142b1964e9dd6c85bfdfd96dc66e328d167cdd4188296f7cfd"
+    },
+    "b2_guard_attempt_history()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "5839db58c0719de12a94f62b985c60777bb16beb5c33d67da51ecc91c83cb267"
+    },
+    "b2_guard_episode_history()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "f1032e58a131aeeea162ca9b27d18ff6c6762a67742f177e2c99c64a512cfdf0"
+    },
+    "b2_guard_epoch_event()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "911c26b37ccc2aef52c2035cdc0b80e8aa9b83bc3acff247e14e21fd5f0a0733"
+    },
+    "b2_guard_epoch_slot()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "4cbaf5dfc63c055ffaa7e32d3e2dd8d27b303a95c83dc7b6c2139d7b9de69849"
+    },
+    "b2_guard_fixture_closure()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "5171643c68341320fdc84b2b644c2c7d22ca970430ac098a7f3faed429c7e18c"
+    },
+    "b2_guard_fixture_epoch()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "6bfcadbcd1f7948a003ecc1c3c6f016249320ced0b6df16b7fb3dbe4e0360988"
+    },
+    "b2_guard_policy_definition()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "85928a3165d243a4a0d6ca710dddfa4b0e5809e07e5792ad3205ba9c3bc67a34"
+    },
+    "b2_guard_scope_event()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "f125f9deb90c7c1e434bc90ea4b56a469efa1dce6f53f4d93ff51ece4c832d4c"
+    },
+    "b2_inspect_fixture_episode(account_id integer, position_id integer, security_id integer, opened_at timestamp without time zone)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "jsonb",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "6658d96b525af3e34c23a88318fd0e5958d3378124e1d41a7fd0b35efe8dbbf4"
+    },
+    "b2_local_digest(account_id integer, position_id integer, security_id integer, opened_at timestamp without time zone, epoch_id uuid)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\",\"jit=off\"]",
+      "bodySha256": "814cae8ac28f647357d59c31bbc81b7ef31e040901b2a6856f93f0cb98bc028a"
+    },
+    "b2_order_intent_row_projection(row_id integer)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "858e7d1b7c2d60bc4cc613f98165a82c4db9bf614ae1fc7680b3a31f65a8dc0b"
+    },
+    "b2_position_projection(account_id integer, position_id integer)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "9c159c4e377d87b23ed83d457d8fa8c92bef3bb059bbe0f2344b001c0c957bea"
+    },
+    "b2_proof_failure(proof \"PaperAssuranceAttempt\", cutoff timestamp with time zone)": {
+      "language": "plpgsql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "text",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "4c255f898077e32d856be54dacd9fb35bb2df5e6c073eb34b119385610a6cc7b"
+    },
+    "b2_provider_decimal(value jsonb)": {
+      "language": "plpgsql",
+      "volatility": "i",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": true,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "16232fe438f71cee77ef1b8f6058840098d765717f4d09c61cc7580d378f5d15"
+    },
+    "b2_provider_identifier(value jsonb)": {
+      "language": "plpgsql",
+      "volatility": "i",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": true,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "ecf97d6c3f99463f05a746e2075abbfcef8203784db1b8f7136fefdd8adc0203"
+    },
+    "b2_publication_authorized()": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "a93f6fb2233dc30abe9e8db212692c61f1098b4c5e2f0e7c8801f600a06956c3"
+    },
+    "b2_utc_microseconds(value timestamp without time zone)": {
+      "language": "sql",
+      "volatility": "i",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": true,
+      "result": "bytea",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "5e4f6e6b6fb9af0fc62ab02cf961aaeb185e9d87b18002f3b0106b87d6147bc8"
+    },
+    "b2_virgin_account(account_id integer)": {
+      "language": "sql",
+      "volatility": "s",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "c04e612792001324935d0b4a5b39846b94c4cf40d990da08b701ab0e1da21c8f"
     },
     "capture_order_intent_market_policy_coverage()": {
       "language": "plpgsql",
@@ -161,6 +507,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "b061e260753e12649cc29a890dd2ee6faf1347541d56d507bece9439e0f69bbd"
     },
     "check_external_signal_account_cycle_identity()": {
@@ -170,6 +517,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "7cf8609b522e68b73b791e3af09b74c25023b826e45f32523da8a30450cd8c97"
     },
     "check_external_signal_account_cycle_paper()": {
@@ -179,6 +527,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "7770349d644f97cdaedb59602d8ab34c1e0e64cebab1964ab0b56f12e61f68ac"
     },
     "check_external_signal_account_terminal_parent()": {
@@ -188,6 +537,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "682d1629601796275e33927a8015c5682ffced5772bd35e2731238465afd4df5"
     },
     "check_external_signal_correlation_authority()": {
@@ -197,6 +547,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "6fb9c2fdd4789f9b2c772d44312a81995ae04ba3d0077c4b24c8e73dea292cf1"
     },
     "check_external_signal_correlation_decision_identity()": {
@@ -206,6 +557,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "2e7e142a8f235c9448d03f268155ec4113a10d7a7593344652378f39efda29ee"
     },
     "check_external_signal_entry_intent_graph()": {
@@ -215,6 +567,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "08f5471640a9c34d4f2f042f87b90810a0e97365cbbd1a411c5028c43169f702"
     },
     "check_external_signal_rollout_chain()": {
@@ -224,6 +577,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "f7c1794127c212738e3f4949e0d73e8a7f0a271ded3fb1c042f08086ed3b82c1"
     },
     "check_external_signal_source_cycle_terminal()": {
@@ -233,6 +587,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "8985e50928bf7b410f420fc8272eafa91b92dda21f964fe4c1d343ca185dac05"
     },
     "check_external_signal_v2_work_handoff()": {
@@ -242,6 +597,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "c131f3bb93499266164242f9121bc5c40ec2fecdd34f588411a2aeb05bc31897"
     },
     "check_routing_evidence_count()": {
@@ -251,6 +607,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "487c6d11abf6e030f95ddb19e2243f8503e0ff9012cfb2b047af16595e5b27b9"
     },
     "check_signal_evaluation_evidence()": {
@@ -260,6 +617,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "7a72723b7dff0f598d25bad92b9ff2bcb9647534858a45f07606d26694cc4aaf"
     },
     "check_signal_trade_cycle_identity()": {
@@ -269,6 +627,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "cdc7a21044d01d2d37c1ab32c55f674030c39d42f529e4dfa97b6620fc946361"
     },
     "derive_account_subscription_routing_identity()": {
@@ -278,6 +637,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "9961099aa8346fd3802c3d9ccbddce048fa3155c0146fdcea1eecbf30ccc7a6f"
     },
     "enforce_broker_comparison_gates()": {
@@ -287,6 +647,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "e2843967db681394b8c3e874665f561e9d609147dc791a24a447e379792d6f0a"
     },
     "enforce_market_regime_composition_five_sources()": {
@@ -296,6 +657,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "85f245e1f2174799ecc58bed789768490f4d9b87931e9e392d420f66cd177097"
     },
     "enforce_market_regime_composition_source_snapshot()": {
@@ -305,6 +667,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "e2a39a01f448c23cc1c3f0ef3e6d17d97482f74a4171161cce9cafe491c12913"
     },
     "enforce_order_intent_market_policy_comparison_gates()": {
@@ -314,6 +677,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "2212dbc0b3905ad4ad736e9d00e845a006e2a6cee76b6d9614e5babbd2dcfb8b"
     },
     "enforce_signal_route_market_eligibility_attempt_identity()": {
@@ -323,6 +687,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "30d152a70227c61df5ee5f674b2ebc552abb138726196fb8d8909047251f90c3"
     },
     "enforce_strategy_market_eligibility_decision()": {
@@ -332,6 +697,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "da3416743c71110e348ea06e8a33383d3f7b6a081a38126162cf673d46a9ac50"
     },
     "enforce_strategy_market_eligibility_gate()": {
@@ -341,6 +707,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "8a94aaba6b4fdff6e63ce7b02ed3df57e1635f4926aa9255962e9d30640bb299"
     },
     "enforce_strategy_market_policy_identity()": {
@@ -350,6 +717,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "82206e6b282beb0e095513f4015ebaf396b5aba3e8fc4524a7a95892556b65e1"
     },
     "enforce_strategy_market_policy_revision_insert_delete()": {
@@ -359,6 +727,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "2e13c608873347a87333f36a3cc770317342b057294024dc1e0a4f02e4ea9e60"
     },
     "enforce_strategy_market_policy_revision_lifecycle()": {
@@ -368,6 +737,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "835d01bc617d3a0c51142568290d87855819d069fac50fa8487d4775ca1a1501"
     },
     "enforcement_authorization_fingerprint_v2(a \"AssignmentMarketPolicyEnforcementAuthorization\", generation_number integer)": {
@@ -377,6 +747,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "text",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "8822148b6c3efaf86c6bdf000946b7a9c2101cd8ce4414afc435adf0ed147a09"
     },
     "entry_exposure_claim_event_append_only()": {
@@ -386,6 +757,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "d911771a977ed0029fa7f3b2cf57fbd6dffead0a69c3bd8e665227d2583ec8f1"
     },
     "external_signal_broker_consumption_guard()": {
@@ -395,6 +767,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "89b467a1fdaf5eeeabaa199924091d5e106acf315e93de8e0ee77f69df89f24b"
     },
     "external_signal_broker_dispatch_activation_apply()": {
@@ -404,6 +777,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0d6bbede4de17a57bb000dd82a74b1c9569710ba416f7e433d222994d6bfc7b0"
     },
     "external_signal_broker_dispatch_activation_guard()": {
@@ -413,6 +787,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0bf20f495db9316c67649b732a643d2fbec21761f140ad3871d714be6412a232"
     },
     "external_signal_broker_dispatch_state_guard()": {
@@ -422,6 +797,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0b144dd1c63863e3a181584263ecd2a7bdddd62f7c5e2b2c56c2a9eeb405b515"
     },
     "external_signal_broker_evidence_fence_advance(p_intent_ids integer[])": {
@@ -431,6 +807,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "void",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "14262086cefb7c56a4acabce63c1c061419ae1ff09d9902688d6b232a262242b"
     },
     "external_signal_broker_evidence_marked_intents(p_intent_id integer, p_client_order_id text, p_broker_order_id text, p_account_id integer, p_broker_order_record_id integer)": {
@@ -440,6 +817,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "SETOF integer",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "3b47a599d5d559e03695f99aad38635bb900649cb88452f84f38415613c6cfdc"
     },
     "external_signal_broker_evidence_quarantine()": {
@@ -449,6 +827,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "9184cc9c6fa0035c696d6251e10f518d3a202360eb27c6c62e096cab9717a7b4"
     },
     "external_signal_broker_send_evidence_immutable()": {
@@ -458,6 +837,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "7e32145d32748864709e93c1ec5d589b856730db9052b80e567f8f8efda481e6"
     },
     "external_signal_broker_send_permission_fence_verify()": {
@@ -467,6 +847,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "14ca87c4f0ab4c4ab8d196860220958196f55b38646b66badb42f69868462360"
     },
     "external_signal_broker_send_permission_guard()": {
@@ -476,6 +857,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "e7ceb0babf730b8e1b6af230bff2f76df9c311354c782d9a79b4b62aec265c49"
     },
     "external_signal_broker_send_resolution_guard()": {
@@ -485,6 +867,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0302e130c9b6d29a9c1e6d477c0f73066523fa393503645ef450036806045ae9"
     },
     "external_signal_broker_worker_claim_guard()": {
@@ -494,6 +877,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "9c401a4ea2a2f33b31ce9ed221507952feac131237e5a5e7ab4290af61571537"
     },
     "external_signal_c2_delivery_event_fence()": {
@@ -503,6 +887,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "1fb848646976a61a2e2a3a632329ada32483eafa3681b172ef57697e29ff3500"
     },
     "external_signal_c2_not_sent_evidence_guard()": {
@@ -512,6 +897,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "b1a3a489ab9bab10e309847f9a4d5b69ecf171f128928691ad62d87422ebc1c7"
     },
     "external_signal_c3c_a_minimum_remaining()": {
@@ -521,6 +907,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "interval",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "20b5737f47f58583cceb4222b85052513f4be31e273f6d0abd4887245a40e6fb"
     },
     "external_signal_c3c_adapter_marker_guard()": {
@@ -530,6 +917,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "eb07a552232bcd75e075f7ac1c1d00ead90aabdbcceea0d8dc08ceb0a3a6b128"
     },
     "external_signal_c3c_consumed_graph_check()": {
@@ -539,6 +927,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "7172a99cda4a6a5d8e0ace01cb37785f6b449bd8e934337f4850c9449ab75ed8"
     },
     "external_signal_c3c_f_minimum_remaining()": {
@@ -548,6 +937,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "interval",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "20b5737f47f58583cceb4222b85052513f4be31e273f6d0abd4887245a40e6fb"
     },
     "external_signal_c3c_marker_lock_prelude()": {
@@ -557,6 +947,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "ff7beaea548d2e88020aeb5aae94fd120805ec6d13549a7154de86ad7955a93d"
     },
     "external_signal_c3c_p_minimum_remaining()": {
@@ -566,6 +957,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "interval",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "20b5737f47f58583cceb4222b85052513f4be31e273f6d0abd4887245a40e6fb"
     },
     "external_signal_dispatch_fence_advance(p_intent_ids integer[])": {
@@ -575,6 +967,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "void",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "4b7d532f068e7aab7c6cc5e2696fcb3f820f9430ce008abfad568f46f2be1aeb"
     },
     "external_signal_dispatch_fence_bump_broker_activity()": {
@@ -584,6 +977,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "4e056a2f750df181cd5abea7eca2e64dd62fa28ea03337adb229fc710319b049"
     },
     "external_signal_dispatch_fence_bump_broker_order()": {
@@ -593,6 +987,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "ee2002b59b572829b1e08adef6b5ce8b3ba20259bfd588257118229d3d2e5e09"
     },
     "external_signal_dispatch_fence_bump_claim_event()": {
@@ -602,6 +997,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "262b8b76f44949bc6580d95d269c07a13043f2ad95aa1e9a233275503ae3475a"
     },
     "external_signal_dispatch_fence_bump_exposure_claim()": {
@@ -611,6 +1007,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "3c9e75657c1eddda639d24f204d3c166f27796f6e3c3f22ad7e7f53d33f3a293"
     },
     "external_signal_dispatch_fence_bump_intent()": {
@@ -620,6 +1017,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "964e39888693cedd2d6e46c5f682c7a3335f446044b7189ebcd1c6bc793dc01d"
     },
     "external_signal_dispatch_fence_bump_order_ref()": {
@@ -629,6 +1027,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "18c22d684c9394bddf1db9d0cd5ed0dfb8a1e964c5569454c40e7746f12a646f"
     },
     "external_signal_dispatch_fence_consumption_verify()": {
@@ -638,6 +1037,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "b7c7db7c068746fba335012cd41ab3b44c688cbdfd01a494a94b1fcd8e7dab4f"
     },
     "external_signal_dispatch_fence_create()": {
@@ -647,6 +1047,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "50533f249b2c414c1a7e7b96fe52c1182f5b88534966954413417c22daea132e"
     },
     "external_signal_dispatch_fence_guard()": {
@@ -656,6 +1057,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "cf89de665a9389c80d4085d7f60895bf7808b278f776560da3ddae309a5a4bd2"
     },
     "external_signal_dispatch_pair_check()": {
@@ -665,6 +1067,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "ad1f450c98f2911dd3d0418ecb312c7ffb958bde62b01ecfea2a2b78d123f28e"
     },
     "external_signal_entry_authorization_guard()": {
@@ -674,6 +1077,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "52e472470c4dfa69b2a0cc05ff616f10db42869cb5e32ac41db94c4f715b454f"
     },
     "external_signal_entry_obligation_guard()": {
@@ -683,6 +1087,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "527889abe541e6e3db34fb4dc9bf0327aa95371c71727c0ce6c3e818ba6d4fa2"
     },
     "external_signal_epoch_created_at_stamp()": {
@@ -692,6 +1097,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "a2cb47f59d2580cbaa842f020619376f83025ddee91ed2661773d8b3e28a30ae"
     },
     "external_signal_epoch_marked_intent_created_at_stamp()": {
@@ -701,6 +1107,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "cd2fdfc840ab7c7ee9ac854ad40d8a0aa1d1b6757c6cb0b6a7b7d1b3a8816159"
     },
     "external_signal_execution_activation_invalidate()": {
@@ -710,6 +1117,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "bd313dc32cbea3cdd06bb3865cb897479739c806d37ccd79729744b9df6d48d1"
     },
     "external_signal_execution_rollout_activation_apply()": {
@@ -719,6 +1127,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "eab67984de27dd58c2dbdf9bc6cd55a395adb7a13f59ce232fe832dd27c843b8"
     },
     "external_signal_execution_rollout_activation_guard()": {
@@ -728,6 +1137,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "2f0c829bcec8d413baa4be394dd96f9050d19628af817b1b2c80c95ded7696ff"
     },
     "external_signal_execution_rollout_state_guard()": {
@@ -737,6 +1147,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "5c40a51d8b126986ee9b40f5a896b2ccf6418dbc873aa236a5f66e54fcb48085"
     },
     "external_signal_exit_touch_source_cycle()": {
@@ -746,6 +1157,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "1cc368961acdb784cc1af87968931ff59caf1765ac13e9e410b130c7eaf08d32"
     },
     "external_signal_exposure_claim_acquired_at_stamp()": {
@@ -755,6 +1167,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "2c597544e21118f250cc8f9ca1c967839c548a7871ba8b0360ac5ed472f59237"
     },
     "external_signal_exposure_claim_c2_guard()": {
@@ -764,6 +1177,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "a18d38e3fb547b9878d025253369750573f2edd51397458ca29600c2a9da614c"
     },
     "external_signal_exposure_claim_delete_guard()": {
@@ -773,6 +1187,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "8e63ca9de2bf0db8361a873d277010d1ccf3d8485a965af86e71b2b2ce47cdef"
     },
     "external_signal_frozen_generation_check()": {
@@ -782,6 +1197,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "433894630749504a919dded142916e5bf666800c488aef352b35a5beb324e5d6"
     },
     "external_signal_lock_dispatch_graph(p_intent_id integer, p_decision_id integer)": {
@@ -791,6 +1207,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "void",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "367dd77379fcf48af65614b8c11b0958e56a6a92fd0379a724d2f3edd09879a8"
     },
     "external_signal_marked_intent(p_intent_id integer)": {
@@ -800,6 +1217,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "88f94baf053c5d7f1fe1b607f90931577338c67bbfd9c90806c38f983644be63"
     },
     "external_signal_marked_intent_broker_evidence(p_intent_id integer)": {
@@ -809,6 +1227,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "TABLE(kind text, id integer)",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "cd50f202b1952b55cc359cbf0a9a5d81cf10fe46407afa5b01a2633301d5b0f3"
     },
     "external_signal_mi_consumption_lock_prelude()": {
@@ -818,6 +1237,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "7bc5957679572d41486548a9aff0a91ca3669f8cfca6f2d2ba3984927c420cb6"
     },
     "external_signal_order_intent_dispatch_quarantine()": {
@@ -827,6 +1247,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "6693249d5eb0fd23bf3a1df9dbe942038384f11ccbd49ccba0b306cd8778f86a"
     },
     "external_signal_order_intent_obligation_required()": {
@@ -836,6 +1257,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "968e9bbfa467505cc2cfeaf8706dfa27c43235df339c648121db8f9f7122c2ff"
     },
     "external_signal_order_intent_origin_immutable()": {
@@ -845,6 +1267,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "6df7dcb64b49b9d7412977fb10cff28248b8b408e45592ed702d109fdcc921fe"
     },
     "external_signal_signal_receipt_open(p_signal_id integer, p_minimum_remaining interval)": {
@@ -854,6 +1277,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "94857d8d42f924900f6859d47c4bfa293a6c15a41b520b80fc18335ff1c20728"
     },
     "external_signal_signal_receipt_remaining(p_signal_id integer)": {
@@ -863,6 +1287,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "interval",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "27f78c0d41bc6c325ef91337e3616d43fd679dc9afa01e1b4947a72535fafb6f"
     },
     "external_signal_signal_received_at_guard()": {
@@ -872,6 +1297,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "393c498f5ccb2e2e85a32e964f085d441198a7867e88cadaed42653c9af038f1"
     },
     "external_signal_signal_received_since(p_signal_id integer, p_epoch timestamp with time zone)": {
@@ -881,6 +1307,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0162615dce2a993359ada6ccb6e8dfd63500ac45cf91458701d63fef66f535e5"
     },
     "external_signal_signal_v2_immutability_guard()": {
@@ -890,6 +1317,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "f3933be85095c4b889ca0b1b3c9f3eefbc4ce8dceb3614098c26886a718887ce"
     },
     "external_signal_stale_admission_elapsed(observed_utc timestamp without time zone, at_instant timestamp with time zone)": {
@@ -899,6 +1327,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "015d0d89c1cd0e6fc237ed022582726429877d51477c335bd5b02c9d36ef831e"
     },
     "external_signal_unenforced_dispatch_guard()": {
@@ -908,6 +1337,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "9167dfde34aa0948a8262ebe24f5878ee07c97fd75b33b1cc56134014bd53b97"
     },
     "external_signal_validate_current_send_authority(p_intent_id integer, p_decision_id integer)": {
@@ -917,6 +1347,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "void",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "93116848869922317f769ad47cc61fe172e09f68d04f6a1fde17e3cd48b08e2e"
     },
     "external_signal_validate_never_sent_withdrawal(r \"ExternalSignalBrokerSendResolution\")": {
@@ -926,6 +1357,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "\"ExternalSignalBrokerSendResolution\"",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "bcfd0d0e1f42b51f986cf3f245f2e7400d1234e19e21ac7c41fe7f388bbde86b"
     },
     "external_signal_withdrawal_complete()": {
@@ -935,6 +1367,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "d7513296e33bde9d9a1b53165fef01249d7b7885a144ea5716a33bf0c53cfd03"
     },
     "external_signal_withdrawal_opportunity_guard()": {
@@ -944,6 +1377,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "413bea7f2664710e596b6f76d7d044dcf7005275593d80277b140b1c5354956b"
     },
     "external_signal_withdrawal_phase(p_intent integer, p_delta bigint)": {
@@ -953,6 +1387,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "integer",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0a63361c9a7644cacabefad7e4625420d74f6bc8e62c5948d989fa53e8fc81cb"
     },
     "external_signal_withdrawal_release_audit()": {
@@ -962,6 +1397,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "e9b3860983e0e8e747744ea6c5dfd1f42691943d7164ae2ec0fa15a97c992cfd"
     },
     "freeze_live_entry_acceptance_executed_preview()": {
@@ -971,6 +1407,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "710920042e2264fe301347190f64e01d2ac917ba1590e98e03568813c81de92b"
     },
     "guard_broker_evidence_rollout()": {
@@ -980,6 +1417,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "b3694238d94582cf13b949afea25515c0bd06e931a2e32f5334c03d86e843f60"
     },
     "guard_order_intent_market_policy_capture_rollout()": {
@@ -989,6 +1427,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "2c1164cd9a8ae0a97287da3a99649ddec2a6fcf7ae16cf15d6a49c579619d461"
     },
     "guard_order_intent_market_policy_comparison_rollout()": {
@@ -998,6 +1437,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "c34758e7087abbb60640594f5eff30f1522a26c58a34845b84ddf0f5f2ecb659"
     },
     "guard_position_exit_ownership()": {
@@ -1007,6 +1447,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "3f99064a56e588d43d2c2c1ecce54f0acac71744ec67871a70f1d09afedfe3ca"
     },
     "guard_revision_authority()": {
@@ -1016,6 +1457,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "14100f1cf7b2329606097561879dbc377279fbf416dc68dd10e0e2b07d71f164"
     },
     "guard_tracked_position_creation_authority()": {
@@ -1025,6 +1467,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "267fceee5d9569b9239598b4d0c50d50c7f2df6ff61f9197bef7aa25ae6c0048"
     },
     "invalidate_enforcement_authorization_on_account_holder_change()": {
@@ -1034,6 +1477,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "ff002e23947d628477a816f6d65f5146afdd79f2b6849385c17dc922d87f3f29"
     },
     "invalidate_enforcement_authorization_on_assignment_change()": {
@@ -1043,6 +1487,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "24ffe9c248204e433e30f5c21e567711201c001bff9b680737170b7b59282a5c"
     },
     "invalidate_enforcement_authorization_on_enrollment_disable()": {
@@ -1052,6 +1497,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "858a5a023dd1049f094cd7cff3cc710c7b32feaccfff37e8428caaf1b5c5d7fe"
     },
     "invalidate_enforcement_authorization_on_revision_retire()": {
@@ -1061,6 +1507,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "e424d4281067ba04f57713b97f1afd96cfddb538eb92c228458a25c48e13d8a7"
     },
     "invalidate_enforcement_authorization_on_security_change()": {
@@ -1070,6 +1517,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "9c2a3f73e441e0c7433fe065e3dda9cce5601c36c66801e718754d673bedb1bf"
     },
     "invalidate_enforcement_authorization_on_subscription_change()": {
@@ -1079,6 +1527,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "aa903cf1721dcbd50f03148d4857006e846f381e0c0bd75e015dacf1efa0e73c"
     },
     "invalidate_external_signal_entry_authority()": {
@@ -1088,6 +1537,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "138cf053cf75516bec2e5d77673ab82536621cc3c92453a7222807554ef5056a"
     },
     "lock_external_signal_account_cycle_parent()": {
@@ -1097,6 +1547,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "b9bc240dd6591cd9ebd2766dac2dcb54f2a55e9f9dc854a4de27c11c43fe46a6"
     },
     "market_policy_evaluated_in_current_transaction(evaluated_at timestamp with time zone)": {
@@ -1106,6 +1557,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0fccc9deaaf45d43d8ab985d1a8431083879e3ad78584c801b6f3ed4bb5d677e"
     },
     "order_intent_is_entry_buy(side text, tracked_position_id integer, raw_request jsonb)": {
@@ -1115,6 +1567,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "boolean",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "8605c39164f8440a81c59365dca0ead192905b431cce9ee7b56bb88361de5cd0"
     },
     "prevent_assignment_enrollment_transition_mutation()": {
@@ -1124,6 +1577,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "cfcb65d1051e3909f267ee52f9b6800e6e99196bb7d68f86a33509f59968b70e"
     },
     "prevent_broker_evidence_mutation()": {
@@ -1133,6 +1587,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "3c487b63b033a91e31541ec587a0e10fc7622656e627d9f746cdcaa1aa28c508"
     },
     "prevent_external_signal_rollout_mutation()": {
@@ -1142,6 +1597,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "729742f8b984e4f57196004a71122033d1b5a820445cf47a77b3cdeae21d883a"
     },
     "prevent_live_account_with_market_policy_enrollment()": {
@@ -1151,6 +1607,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "04e3635b89a03930696dfde5f861a06306964d31347f3bf79ab98ed8f633ab98"
     },
     "prevent_market_regime_composition_mutation()": {
@@ -1160,6 +1617,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "b33de46fbe49efcdbdfb5baa5320fa068075e1d6c3d0fc33cf5c480fe2002899"
     },
     "prevent_non_paper_account_with_enforcement_authorization()": {
@@ -1169,6 +1627,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "a93bb55bed3b927470aaac1346b82cd2de6c60d8f0ba55358125647c9e92df23"
     },
     "prevent_order_intent_market_policy_comparison_mutation()": {
@@ -1178,6 +1637,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "3c487b63b033a91e31541ec587a0e10fc7622656e627d9f746cdcaa1aa28c508"
     },
     "prevent_order_intent_market_policy_coverage_mutation()": {
@@ -1187,6 +1647,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "81d733592f8e6f95b70275ee19beca91d559e67a9e8a6077d06f5562c5700ac4"
     },
     "protect_external_signal_account_cycle()": {
@@ -1196,6 +1657,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "b5cd66b2775c517fe046dd13de5deeeeda07349f7e4f2add19641d055b984da2"
     },
     "protect_external_signal_correlation_decision()": {
@@ -1205,6 +1667,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "122c3b51c9914e107c3465d6e746ce67f3334d0d1e62a38a9607547b29d5f90d"
     },
     "protect_external_signal_cycle()": {
@@ -1214,6 +1677,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "8a19a2bcfd4c835fba2f3b6393628bf5c40e4357fa99e9403aa2b38ec6fa7ebd"
     },
     "protect_signal_contract_identity()": {
@@ -1223,6 +1687,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "dfd264cba0417293877906b8d71868ecdbf36368dcd2351c2e4cef12cf82fecb"
     },
     "protect_signal_route_market_eligibility_attempt()": {
@@ -1232,6 +1697,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "5a842ae589ef884ec39436c3775f7fba0b4350fee90bce1c362de349565c615d"
     },
     "protect_strategy_market_eligibility_immutable()": {
@@ -1241,6 +1707,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "67c1866d7b2f3fcbb5f6c90b9acdfa860e65dc4e72a963ca659c43b96ec0a495"
     },
     "protect_strategy_market_policy_revision()": {
@@ -1250,6 +1717,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "7afd79250436ac9c1a4989e05d7ea955c0c2f5e8e7112d4738be2a87ee80d42e"
     },
     "record_assignment_market_policy_enforcement_authorization_event()": {
@@ -1259,6 +1727,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "2a2cb8d016fd3441f9e61ef7b47880d870b68a49f10c53ea2f8c6ce71a0f4067"
     },
     "record_market_policy_enforcement_rollout_event()": {
@@ -1268,6 +1737,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "7bf08ec3c2d694371904a65ce9d91a409f14a310ac10146f44098409fa040c8f"
     },
     "reject_evaluation_mutation()": {
@@ -1277,6 +1747,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "8bc140e9854a0d4e1febcf56940a02568b732d4e94939855475d4a6e1b29d6c8"
     },
     "reject_market_evidence_mutation()": {
@@ -1286,6 +1757,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "9295fb2d1b9bca162ad0da2bbcfab7bda3d606d6904d65ca8354c54d49855e7d"
     },
     "reject_market_evidence_mutation_with_tiingo_purge()": {
@@ -1295,6 +1767,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "b28ebe045ff84e178d63cceedc5a11b75d8fcda0c1a0ae6e7fba0e6ba9e88410"
     },
     "reject_routing_evidence_mutation()": {
@@ -1304,6 +1777,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "9d8cb0a7b3face999ee8de38193ab31fb92958a27f326bad4c09f4fcb8db6f03"
     },
     "require_order_intent_market_policy_enforcement_obligation()": {
@@ -1313,6 +1787,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "091ea1dc644c206a32b1291d43ecbf3a482a8eb605a38a06bf61f1fcbd480a94"
     },
     "validate_assignment_enforcement_authorization_event()": {
@@ -1322,6 +1797,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "c38640b9c3b249d971fd2c66903efe864c79e4c86d35fb237c2d1bf2d6345b73"
     },
     "validate_assignment_market_policy_enforcement_authorization()": {
@@ -1331,6 +1807,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "2f481ca5e6a6bb527446951242263fa0ff7439a87db43cea7afa7758980a4ea5"
     },
     "validate_assignment_market_policy_enrollment_generation()": {
@@ -1340,6 +1817,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0158d778bf6f295017e0ba19c76c836152f85afe0cb44d8eaffa9a49a2af8c3a"
     },
     "validate_broker_comparison_attempt()": {
@@ -1349,6 +1827,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "4f1916714b5e7e9cef757636677b125dd278b9f58a871d2478a4261e17fb334e"
     },
     "validate_broker_opportunity_event()": {
@@ -1358,6 +1837,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "387e15c968e2631e66659aa85cc61fda3549199ee42feb74d6c5a8ce0652f6fd"
     },
     "validate_broker_post_opportunity()": {
@@ -1367,6 +1847,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "cc97f5731922c96edcb4f6b084e26b80f2016657d36d7d27a21292ae006fa6fc"
     },
     "validate_enforcement_lapse_resolution()": {
@@ -1376,6 +1857,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "c7a2da617f6210583e3b0bf5845cc420cdf8bb6ef38c423901abb8f686a261ea"
     },
     "validate_market_policy_broker_dispatch_consumption()": {
@@ -1385,6 +1867,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0c9278f079f070bf2a977457f24d0666105b9743e9a69a85173c749b650caac9"
     },
     "validate_market_policy_broker_dispatch_decision()": {
@@ -1394,6 +1877,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "fef3b8b2ef3b638971a43745655d9d776acf091757c56de2e455810a7752a684"
     },
     "validate_market_policy_broker_dispatch_gate()": {
@@ -1403,6 +1887,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "78c821f72b00752675ae27f62e5421fec921a183c6e6dbb1aa4ebe97faaeaf78"
     },
     "validate_market_policy_broker_unenforced_dispatch()": {
@@ -1412,6 +1897,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "f23d569c6196cc9c6993291e6b020b1caf1a247e5ddee13fc83808828520306d"
     },
     "validate_market_policy_enforcement_admission_attempt()": {
@@ -1421,6 +1907,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "abc1279360537b3dc34ac5310bcd2c7fad34b7c1907b8613b69af6be923081c9"
     },
     "validate_market_policy_enforcement_admission_gate()": {
@@ -1430,6 +1917,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "06c567e8485602e3b0907751c56be200dca691d4765cbf42e8346223597e0f27"
     },
     "validate_market_policy_enforcement_rollout()": {
@@ -1439,6 +1927,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "c6def56c5371c80073870d98d41d68e26671d26e1724f03c50fbc5ef967ff2b4"
     },
     "validate_market_policy_enforcement_rollout_event()": {
@@ -1448,6 +1937,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "ef0fc162001a1574a6d1fc3d9f2355bf7e361520bd0a19ed27ba6ca76a4e4627"
     },
     "validate_order_intent_market_policy_comparison_attempt()": {
@@ -1457,6 +1947,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "440c9584d84831e9e0545f104d16ad68a3a3eec0604206b9bc68504c658c30cf"
     },
     "validate_order_intent_market_policy_coverage()": {
@@ -1466,6 +1957,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "6431a60097aa8d5d626b2e849aa2788f300dba97fbff090a5b6c75554e567905"
     },
     "validate_order_intent_market_policy_enforcement_obligation()": {
@@ -1475,6 +1967,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "895dd41a6426f56b8545c17801450c43734ca27a917f1f3fc9104bb1a8895211"
     },
     "validate_position_lifecycle_provenance_decision()": {
@@ -1484,6 +1977,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "9323364952d3fa109ab575c46717e7e13d81dd3f0aeb967ed25990aa954eb927"
     },
     "validate_signal_route_market_eligibility_attempt(attempt_id integer)": {
@@ -1493,6 +1987,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "void",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "3a9dc3b2d84131c80c38c35fcc165a268963a67a2612729e6a25fc6255ea91e8"
     },
     "validate_strategy_market_eligibility_decision(decision_id integer)": {
@@ -1502,6 +1997,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "void",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "61ea566b5b043f764cab9822c23a959f400aa451410a5f40e86cbc209835ad27"
     },
     "validate_strategy_market_policy_allowed_state()": {
@@ -1511,6 +2007,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "e9d7d3106684563ca580516b163a85be15efa723128708e2beeb73985c8cad49"
     },
     "verify_market_policy_broker_dispatch_decision()": {
@@ -1520,6 +2017,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "923bce7e5d342bbf27d2bd0ac0863da855f406b59eca570fdd7c937109c87a50"
     },
     "verify_market_policy_enforcement_admission_attempt()": {
@@ -1529,6 +2027,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "18050f1b8d72a37449f89325d3dd10297e9058efc8cc9f3c2176bf4db34b5968"
     },
     "verify_order_intent_market_policy_enforcement_obligation()": {
@@ -1538,6 +2037,7 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "securityDefiner": false,
       "strict": false,
       "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "0ee42322411bbf19821f50f047c258d5eed16570eb85b24095e64279e729ed82"
     }
   },
@@ -3490,6 +3990,344 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "arguments": "",
       "deferrable": true,
       "initiallyDeferred": true,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceActiveEpoch/PaperAssuranceActiveEpoch_truncate_guard": {
+      "function": "b2_guard_epoch_slot()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceActiveEpoch/PaperAssuranceActiveEpoch_write_guard": {
+      "function": "b2_guard_epoch_slot()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceAssumptionSet/PaperAssuranceAssumptionSet_truncate_guard": {
+      "function": "b2_guard_policy_definition()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceAssumptionSet/PaperAssuranceAssumptionSet_write_guard": {
+      "function": "b2_guard_policy_definition()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceAttempt/PaperAssuranceAttempt_truncate_guard": {
+      "function": "b2_guard_attempt_history()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceAttempt/PaperAssuranceAttempt_write_guard": {
+      "function": "b2_guard_attempt_history()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEligibilityEpoch/PaperAssuranceEligibilityEpoch_apply_slot": {
+      "function": "b2_apply_epoch_slot()",
+      "enabled": "O",
+      "timing": "AFTER",
+      "events": "INSERT",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEligibilityEpoch/PaperAssuranceEligibilityEpoch_truncate_guard": {
+      "function": "b2_guard_fixture_epoch()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEligibilityEpoch/PaperAssuranceEligibilityEpoch_write_guard": {
+      "function": "b2_guard_fixture_epoch()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEpisodeEvent/PaperAssuranceEpisodeEvent_truncate_guard": {
+      "function": "b2_guard_episode_history()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEpisodeEvent/PaperAssuranceEpisodeEvent_write_guard": {
+      "function": "b2_guard_episode_history()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEpisodeHead/PaperAssuranceEpisodeHead_truncate_guard": {
+      "function": "b2_guard_episode_history()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEpisodeHead/PaperAssuranceEpisodeHead_write_guard": {
+      "function": "b2_guard_episode_history()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEpochEvent/PaperAssuranceEpochEvent_apply_slot": {
+      "function": "b2_apply_epoch_slot()",
+      "enabled": "O",
+      "timing": "AFTER",
+      "events": "INSERT",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEpochEvent/PaperAssuranceEpochEvent_truncate_guard": {
+      "function": "b2_guard_epoch_event()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceEpochEvent/PaperAssuranceEpochEvent_write_guard": {
+      "function": "b2_guard_epoch_event()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceFixtureClosureEvidence/PaperAssuranceFixtureClosureEvidence_truncate_guard": {
+      "function": "b2_guard_fixture_closure()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceFixtureClosureEvidence/PaperAssuranceFixtureClosureEvidence_write_guard": {
+      "function": "b2_guard_fixture_closure()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceFixtureClosureTerminal/PaperAssuranceFixtureClosureTerminal_truncate_guard": {
+      "function": "b2_guard_fixture_closure()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceFixtureClosureTerminal/PaperAssuranceFixtureClosureTerminal_write_guard": {
+      "function": "b2_guard_fixture_closure()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceFixtureIdentity/PaperAssuranceFixtureIdentity_truncate_guard": {
+      "function": "b2_guard_fixture_epoch()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceFixtureIdentity/PaperAssuranceFixtureIdentity_write_guard": {
+      "function": "b2_guard_fixture_epoch()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssurancePolicyVersion/PaperAssurancePolicyVersion_truncate_guard": {
+      "function": "b2_guard_policy_definition()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssurancePolicyVersion/PaperAssurancePolicyVersion_write_guard": {
+      "function": "b2_guard_policy_definition()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceScopeEvent/PaperAssuranceScopeEvent_truncate_guard": {
+      "function": "b2_guard_scope_event()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "PaperAssuranceScopeEvent/PaperAssuranceScopeEvent_write_guard": {
+      "function": "b2_guard_scope_event()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
       "transitionTables": "/"
     },
     "PositionExitState/position_exit_ownership_guard": {

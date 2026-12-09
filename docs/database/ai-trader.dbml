@@ -2126,6 +2126,8 @@ Table EntryDecision {
 }
 
 Table TrackedPosition {
+  paperAssuranceHeads PaperAssuranceEpisodeHead [not null]
+  paperAssuranceClosureEvidence PaperAssuranceFixtureClosureEvidence [not null]
   id Int [pk, increment]
   broker String [not null]
   symbol String [not null]
@@ -3299,6 +3301,249 @@ Table BrokerEvidencePageFact {
 
   indexes {
     (attemptId, sequence, ordinal) [pk]
+  }
+}
+
+Table PaperAssuranceAssumptionSet {
+  version Int [pk]
+  definition Json [not null]
+  digest Bytes [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  policies PaperAssurancePolicyVersion [not null]
+  epochs PaperAssuranceEligibilityEpoch [not null]
+
+  indexes {
+    (version, digest) [unique]
+  }
+}
+
+Table PaperAssuranceFixtureIdentity {
+  accountId Int [pk]
+  brokerAccountNumber String [unique, not null]
+  brokerAccountUuid String [unique, not null]
+  credentialId Int [not null]
+  credentialFingerprint String [not null]
+  evidenceReference String [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  epochs PaperAssuranceEligibilityEpoch [not null]
+
+  indexes {
+    (accountId, brokerAccountNumber, brokerAccountUuid) [unique]
+  }
+}
+
+Table PaperAssuranceEligibilityEpoch {
+  id String [pk]
+  accountId Int [not null]
+  namespace String [not null]
+  brokerAccountNumber String [not null]
+  brokerAccountUuid String [not null]
+  environment TradingAccountEnvironment [not null]
+  endpoint String [not null]
+  credentialId Int [not null]
+  credentialFingerprint String [not null]
+  configurationRevision String [not null]
+  assumptionVersion Int [not null]
+  assumptionDigest Bytes [not null]
+  assignmentId Int [not null]
+  strategyId Int [not null]
+  subscriptionId Int [not null]
+  securityId Int [not null]
+  providerAssetId String [not null]
+  version Int [not null]
+  publicationEligible Boolean [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  identity PaperAssuranceFixtureIdentity [not null]
+  assumption PaperAssuranceAssumptionSet [not null]
+  activeSlot PaperAssuranceActiveEpoch
+  events PaperAssuranceEpochEvent [not null]
+  history PaperAssuranceScopeEvent [not null]
+  attempts PaperAssuranceAttempt [not null]
+  closureEvidence PaperAssuranceFixtureClosureEvidence [not null]
+
+  indexes {
+    (id, accountId, securityId, brokerAccountNumber, brokerAccountUuid, namespace, environment) [unique]
+  }
+}
+
+Table PaperAssuranceScopeEvent {
+  scopeKey String [not null]
+  version Int [not null]
+  expectedPriorVersion Int [not null]
+  expectedEpisodeEventVersion Int
+  episodeEventVersion Int
+  sharedEvent PaperAssuranceEpisodeEvent
+  accountId Int [not null]
+  epochId String
+  positionId Int
+  securityId Int
+  openedAt DateTime
+  kind String [not null]
+  reason String [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  epoch PaperAssuranceEligibilityEpoch
+
+  indexes {
+    (scopeKey, version) [pk]
+  }
+}
+
+Table PaperAssuranceActiveEpoch {
+  epochId String [pk]
+  accountId Int [unique, not null]
+  brokerAccountNumber String [unique, not null]
+  brokerAccountUuid String [unique, not null]
+  epoch PaperAssuranceEligibilityEpoch [not null]
+}
+
+Table PaperAssuranceEpochEvent {
+  epochId String [pk]
+  accountId Int [not null]
+  version Int [not null]
+  expectedPriorVersion Int [not null]
+  disposition String [not null]
+  reason String [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  epoch PaperAssuranceEligibilityEpoch [not null]
+}
+
+Table PaperAssurancePolicyVersion {
+  version Int [pk]
+  assumptionVersion Int [not null]
+  assumptionDigest Bytes [not null]
+  maxObservationAgeMs Int [not null]
+  maxProofLifetimeMs Int [not null]
+  definition Json [not null]
+  digest Bytes [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  assumption PaperAssuranceAssumptionSet [not null]
+  attempts PaperAssuranceAttempt [not null]
+
+  indexes {
+    (version, digest) [unique]
+  }
+}
+
+Table PaperAssuranceAttempt {
+  accountId Int [not null]
+  positionId Int [not null]
+  securityId Int [not null]
+  openedAt DateTime [not null]
+  version Int [not null]
+  expectedEpisodeEventVersion Int [not null]
+  episodeEventVersion Int [not null]
+  episodeEventKind String [not null, default: 'ATTEMPT']
+  sharedEvent PaperAssuranceEpisodeEvent [not null]
+  expectedPriorVersion Int [not null]
+  epochId String [not null]
+  epochVersion Int [not null]
+  orderIntentId Int [not null]
+  brokerOrderId Int [not null]
+  exposureClaimId Int [not null]
+  policyVersion Int [not null]
+  policyDigest Bytes [not null]
+  assumptionVersion Int [not null]
+  assumptionDigest Bytes [not null]
+  b1AttemptId String [not null]
+  b1ObservationVersion BigInt [not null]
+  b1ContractVersion Int [not null]
+  rawGeneration BigInt [not null]
+  localDigest Bytes
+  outcome String [not null]
+  historicallyAdmissible Boolean [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  expiresAt DateTime [not null]
+  epoch PaperAssuranceEligibilityEpoch [not null]
+  policy PaperAssurancePolicyVersion [not null]
+
+  indexes {
+    (accountId, positionId, securityId, openedAt, version) [pk]
+  }
+}
+
+Table PaperAssuranceEpisodeHead {
+  accountId Int [not null]
+  positionId Int [not null]
+  securityId Int [not null]
+  openedAt DateTime [not null]
+  broker String [not null, default: 'alpaca']
+  episodeEventVersion Int [not null, default: 0]
+  attemptVersion Int [not null, default: 0]
+  terminalVersion Int
+  position TrackedPosition [not null]
+  events PaperAssuranceEpisodeEvent [not null]
+
+  indexes {
+    (accountId, positionId, securityId, openedAt) [pk]
+  }
+}
+
+Table PaperAssuranceEpisodeEvent {
+  accountId Int [not null]
+  positionId Int [not null]
+  securityId Int [not null]
+  openedAt DateTime [not null]
+  version Int [not null]
+  kind String [not null]
+  head PaperAssuranceEpisodeHead [not null]
+  attempts PaperAssuranceAttempt [not null]
+  scopeEvents PaperAssuranceScopeEvent [not null]
+  terminals PaperAssuranceFixtureClosureTerminal [not null]
+
+  indexes {
+    (accountId, positionId, securityId, openedAt, version) [pk]
+    (accountId, positionId, securityId, openedAt, version, kind) [unique]
+  }
+}
+
+Table PaperAssuranceFixtureClosureEvidence {
+  id String [pk]
+  assertionId String [unique, not null]
+  accountId Int [not null]
+  positionId Int [not null]
+  securityId Int [not null]
+  openedAt DateTime [not null]
+  broker String [not null, default: 'alpaca']
+  epochId String [not null]
+  brokerAccountNumber String [not null]
+  brokerAccountUuid String [not null]
+  namespace String [not null]
+  environment TradingAccountEnvironment [not null]
+  kind String [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  authorizedAtRecording Boolean [not null]
+  position TrackedPosition [not null]
+  epoch PaperAssuranceEligibilityEpoch [not null]
+  terminals PaperAssuranceFixtureClosureTerminal [not null]
+
+  indexes {
+    (id, kind, accountId, positionId, securityId, openedAt, broker, epochId, brokerAccountNumber, brokerAccountUuid, namespace, environment) [unique]
+  }
+}
+
+Table PaperAssuranceFixtureClosureTerminal {
+  evidenceId String [unique, not null]
+  accountId Int [not null]
+  positionId Int [not null]
+  securityId Int [not null]
+  openedAt DateTime [not null]
+  broker String [not null, default: 'alpaca']
+  epochId String [not null]
+  brokerAccountNumber String [not null]
+  brokerAccountUuid String [not null]
+  namespace String [not null]
+  environment TradingAccountEnvironment [not null]
+  kind String [not null]
+  eventKind String [not null, default: 'CLOSURE']
+  expectedEpisodeEventVersion Int [not null]
+  episodeEventVersion Int [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  authorizedAtRecording Boolean [not null]
+  evidence PaperAssuranceFixtureClosureEvidence [not null]
+  event PaperAssuranceEpisodeEvent [not null]
+
+  indexes {
+    (accountId, positionId, securityId, openedAt) [pk]
   }
 }
 
@@ -4713,3 +4958,35 @@ Ref: PositionQuantityObservation.positionId > PositionQuantityDiagnostic.positio
 Ref: BrokerEvidencePageFact.(attemptId, sequence) > BrokerEvidencePage.(attemptId, sequence) [delete: Restrict]
 
 Ref: BrokerEvidencePageFact.factId > BrokerEvidenceFact.id [delete: Restrict]
+
+Ref: PaperAssuranceEligibilityEpoch.(accountId, brokerAccountNumber, brokerAccountUuid) > PaperAssuranceFixtureIdentity.(accountId, brokerAccountNumber, brokerAccountUuid) [delete: Restrict]
+
+Ref: PaperAssuranceEligibilityEpoch.(assumptionVersion, assumptionDigest) > PaperAssuranceAssumptionSet.(version, digest) [delete: Restrict]
+
+Ref: PaperAssuranceScopeEvent.(accountId, positionId, securityId, openedAt, episodeEventVersion, kind) > PaperAssuranceEpisodeEvent.(accountId, positionId, securityId, openedAt, version, kind) [delete: Restrict]
+
+Ref: PaperAssuranceScopeEvent.epochId > PaperAssuranceEligibilityEpoch.id [delete: Restrict]
+
+Ref: PaperAssuranceActiveEpoch.epochId - PaperAssuranceEligibilityEpoch.id [delete: Restrict]
+
+Ref: PaperAssuranceEpochEvent.epochId > PaperAssuranceEligibilityEpoch.id [delete: Restrict]
+
+Ref: PaperAssurancePolicyVersion.(assumptionVersion, assumptionDigest) > PaperAssuranceAssumptionSet.(version, digest) [delete: Restrict]
+
+Ref: PaperAssuranceAttempt.(accountId, positionId, securityId, openedAt, episodeEventVersion, episodeEventKind) > PaperAssuranceEpisodeEvent.(accountId, positionId, securityId, openedAt, version, kind) [delete: Restrict]
+
+Ref: PaperAssuranceAttempt.epochId > PaperAssuranceEligibilityEpoch.id [delete: Restrict]
+
+Ref: PaperAssuranceAttempt.(policyVersion, policyDigest) > PaperAssurancePolicyVersion.(version, digest) [delete: Restrict]
+
+Ref: PaperAssuranceEpisodeHead.(positionId, accountId, securityId, openedAt, broker) > TrackedPosition.(id, tradingAccountId, securityId, openedAt, broker) [delete: Restrict]
+
+Ref: PaperAssuranceEpisodeEvent.(accountId, positionId, securityId, openedAt) > PaperAssuranceEpisodeHead.(accountId, positionId, securityId, openedAt) [delete: Restrict]
+
+Ref: PaperAssuranceFixtureClosureEvidence.(positionId, accountId, securityId, openedAt, broker) > TrackedPosition.(id, tradingAccountId, securityId, openedAt, broker) [delete: Restrict]
+
+Ref: PaperAssuranceFixtureClosureEvidence.(epochId, accountId, securityId, brokerAccountNumber, brokerAccountUuid, namespace, environment) > PaperAssuranceEligibilityEpoch.(id, accountId, securityId, brokerAccountNumber, brokerAccountUuid, namespace, environment) [delete: Restrict]
+
+Ref: PaperAssuranceFixtureClosureTerminal.(evidenceId, kind, accountId, positionId, securityId, openedAt, broker, epochId, brokerAccountNumber, brokerAccountUuid, namespace, environment) > PaperAssuranceFixtureClosureEvidence.(id, kind, accountId, positionId, securityId, openedAt, broker, epochId, brokerAccountNumber, brokerAccountUuid, namespace, environment) [delete: Restrict]
+
+Ref: PaperAssuranceFixtureClosureTerminal.(accountId, positionId, securityId, openedAt, episodeEventVersion, eventKind) > PaperAssuranceEpisodeEvent.(accountId, positionId, securityId, openedAt, version, kind) [delete: Restrict]

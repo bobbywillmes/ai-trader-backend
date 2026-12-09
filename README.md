@@ -170,6 +170,24 @@ controlled momentum pilot, see
 - Mantine
 - TanStack Query
 
+## Local Node.js runtime
+
+The verified development runtime is Node.js 24.16.0 with libuv 1.52.1.
+Use NVM for Windows from PowerShell to install, select and verify the version.
+
+```powershell
+nvm install 24.16.0
+nvm use 24.16.0
+node -p "process.version + ' libuv ' + process.versions.uv"
+```
+
+The earlier Windows Vitest worker crashes likely matched the upstream Node.js/libuv
+defect corrected in this release. Two complete standard suite runs finished without
+failures or unexpected worker exits after the update. The original native failure
+was never independently confirmed to have the same cause.
+[Node.js 24.16.0 release notes](https://nodejs.org/en/blog/release/v24.16.0)
+[Upstream Windows TCP crash report](https://github.com/nodejs/node/issues/63620)
+
 ## 📁 Project Structure
 ```
 apps/

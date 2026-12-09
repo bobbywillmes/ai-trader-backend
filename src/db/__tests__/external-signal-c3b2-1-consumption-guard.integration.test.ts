@@ -229,6 +229,125 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     }
   }, 30_000);
 
+  const consumedSql = `INSERT INTO "ExternalSignalBrokerSendResolution"
+    (id,"orderIntentId","permissionId","tradingViewDispatchConsumptionId","marketPolicyDispatchConsumptionId",outcome,"evidenceJson")
+    VALUES ($1,$2,$3,$4,$5,'CONSUMED','{}') RETURNING *`;
+  const markerSql = `INSERT INTO "EntryExposureClaimEvent"
+    ("claimId","eventType","evidenceJson","externalSignalBrokerProtocol","externalSignalBrokerSendResolutionId",
+     "externalSignalBrokerSendPermissionId","externalSignalOrderIntentId","externalSignalTradingAccountId","externalSignalClientOrderId")
+    VALUES ($1,'ADAPTER_INVOCATION_STARTED',$2,'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1',$3,$4,$5,$6,$7) RETURNING *`;
+  const nextResolutionId = async (client: Client) => Number((await client.query(`SELECT nextval(pg_get_serial_sequence('"ExternalSignalBrokerSendResolution"','id')) AS id`)).rows[0].id);
+  type ExtraFenceStage = 'before-first' | 'between' | 'after-pair';
+  const transactionA = async (g: Ready, order: 'resolution-first' | 'marker-first', options: { client?: Client; commit?: boolean; extraFence?: boolean; extraFenceStage?: ExtraFenceStage } = {}) => {
+    const client = options.client ?? await connect();
+    await client.query('BEGIN');
+    try {
+      const permission = (await client.query(`SELECT * FROM "ExternalSignalBrokerSendPermission" WHERE "orderIntentId"=$1`, [g.intentId])).rows[0];
+      const resolutionId = await nextResolutionId(client);
+      const resolution = () => client.query(consumedSql, [resolutionId, g.intentId, permission.id, permission.tradingViewDispatchConsumptionId, permission.marketPolicyDispatchConsumptionId]);
+      const marker = () => client.query(markerSql, [g.claimId, JSON.stringify({ protocol: 'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1' }), resolutionId, permission.id, g.intentId, paperId, g.clientOrderId]);
+      const diagnostic = () => client.query(`INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson") VALUES ($1,'C3C_TEST_DIAGNOSTIC','{}')`, [g.claimId]);
+      const extraFenceStage = options.extraFenceStage ?? (options.extraFence ? 'after-pair' : undefined);
+      if (extraFenceStage === 'before-first') await diagnostic();
+      if (order === 'resolution-first') {
+        await resolution();
+        if (extraFenceStage === 'between') await diagnostic();
+        await marker();
+      } else {
+        await marker();
+        if (extraFenceStage === 'between') await diagnostic();
+        await resolution();
+      }
+      if (extraFenceStage === 'after-pair') await diagnostic();
+      if (options.commit === false) return { client, resolutionId };
+      await client.query('COMMIT');
+      if (!options.client) await client.end();
+      return { client, resolutionId };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if (!options.client) await client.end().catch(() => undefined);
+      throw error;
+    }
+  };
+
+  // Check virgin-account controls before other cases add deliberately unattributed history.
+  it('qualifies C6 attribution of persisted TradingView and market-policy dispatch history', async () => {
+    const g = await ready('virgin-account-dispatch-history', { decision: false });
+    const unrelatedOwner = await svc.prisma.user.create({ data: { email: `${randomUUID()}@test.invalid` } });
+    const unrelated = await svc.prisma.tradingAccount.create({ data: {
+      accountHolderUserId: unrelatedOwner.id, displayName: 'Unrelated C6 control',
+    } });
+    const virgin = async () => (await db.query(`
+      SELECT public.b2_virgin_account($1) AS used, public.b2_virgin_account($2) AS unrelated`,
+    [paperId, unrelated.id])).rows[0];
+    const controls = { used: false, unrelated: true };
+    expect(await virgin()).toEqual(controls);
+    await svc.worker.finalizeTradingViewDispatch(g.intentId);
+    expect(await virgin()).toEqual(controls);
+    await insertSendPermission(g.intentId, await fenceNow(g.intentId));
+    expect(await virgin()).toEqual(controls);
+    await transactionA(g, 'resolution-first');
+    expect(await virgin()).toEqual(controls);
+    const { rows } = await db.query(`
+      SELECT p.id AS permission, tv.id AS tv, mi.id AS mi, mi."decisionId" AS decision, r.id AS resolution
+      FROM "ExternalSignalBrokerSendPermission" p
+      JOIN "ExternalSignalBrokerDispatchConsumption" tv ON tv.id = p."tradingViewDispatchConsumptionId"
+      JOIN "MarketPolicyBrokerDispatchConsumption" mi ON mi.id = p."marketPolicyDispatchConsumptionId"
+      JOIN "ExternalSignalBrokerSendResolution" r ON r."permissionId" = p.id
+      WHERE p."orderIntentId" = $1`, [g.intentId]);
+    expect(rows).toEqual([expect.objectContaining({ permission: expect.any(Number), tv: expect.any(Number),
+      mi: expect.any(Number), decision: expect.any(Number), resolution: expect.any(Number) })]);
+    const bystanderOwner = await svc.prisma.user.create({ data: { email: `${randomUUID()}@test.invalid` } });
+    const bystander = await svc.prisma.tradingAccount.create({ data: {
+      accountHolderUserId: bystanderOwner.id, displayName: 'Bystander C6 control',
+    } });
+    const bystanderVirgin = async () => (await db.query(
+      'SELECT public.b2_virgin_account($1) AS virgin', [bystander.id],
+    )).rows[0].virgin;
+    expect(await bystanderVirgin()).toBe(true);
+    // Exercise fail-closed attribution on deliberately contradictory legacy evidence.
+    // The owner-only corruption remains inside a rollback on the disposable database.
+    for (const [table, id] of [
+      ['ExternalSignalBrokerSendPermission', rows[0].permission],
+      ['MarketPolicyBrokerDispatchDecision', rows[0].decision],
+    ] as const) {
+      await db.query('BEGIN');
+      try {
+        await db.query("SET LOCAL session_replication_role = 'replica'");
+        expect((await db.query(`UPDATE public."${table}" SET "tradingAccountId" = $1 WHERE id = $2`,
+          [unrelated.id, id])).rowCount).toBe(1);
+        expect(await virgin()).toEqual({ used: false, unrelated: false });
+        expect(await bystanderVirgin()).toBe(false);
+      } finally {
+        await db.query('ROLLBACK');
+      }
+      expect(await virgin()).toEqual(controls);
+      expect(await bystanderVirgin()).toBe(true);
+    }
+    const unrelatedIntent = await svc.prisma.orderIntent.create({ data: {
+      tradingAccountId: unrelated.id, source: 'fixture', symbol: 'TVX', side: 'buy',
+      status: 'filled', orderType: 'limit', timeInForce: 'gtc', rawRequestJson: {},
+    } });
+    expect(await bystanderVirgin()).toBe(true);
+    for (const [table, id] of [
+      ['ExternalSignalBrokerDispatchConsumption', rows[0].tv],
+      ['ExternalSignalBrokerSendResolution', rows[0].resolution],
+      ['MarketPolicyBrokerDispatchConsumption', rows[0].mi],
+    ] as const) {
+      await db.query('BEGIN');
+      try {
+        await db.query("SET LOCAL session_replication_role = 'replica'");
+        expect((await db.query(`UPDATE public."${table}" SET "orderIntentId" = $1 WHERE id = $2`,
+          [unrelatedIntent.id, id])).rowCount).toBe(1);
+        expect(await bystanderVirgin()).toBe(false);
+      } finally {
+        await db.query('ROLLBACK');
+      }
+      expect(await bystanderVirgin()).toBe(true);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  }, 120_000);
+
   describe('C2 pre-pair recovery classification', () => {
     const classify = async (intentId: number, accountId = paperId) => {
       const { classifyTradingViewEntryRecovery } = await import('../../services/external-signal-entry-recovery-classification.service.js');
@@ -1373,47 +1492,6 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
       expect(await fenceNow(g.intentId)).toBe(before);
       expect((await db.query(`SELECT count(*)::int n FROM "ExternalSignalBrokerSendPermission" WHERE "orderIntentId"=$1`, [g.intentId])).rows[0].n).toBe(0);
     }, 120_000);
-
-    const consumedSql = `INSERT INTO "ExternalSignalBrokerSendResolution"
-      (id,"orderIntentId","permissionId","tradingViewDispatchConsumptionId","marketPolicyDispatchConsumptionId",outcome,"evidenceJson")
-      VALUES ($1,$2,$3,$4,$5,'CONSUMED','{}') RETURNING *`;
-    const markerSql = `INSERT INTO "EntryExposureClaimEvent"
-      ("claimId","eventType","evidenceJson","externalSignalBrokerProtocol","externalSignalBrokerSendResolutionId",
-       "externalSignalBrokerSendPermissionId","externalSignalOrderIntentId","externalSignalTradingAccountId","externalSignalClientOrderId")
-      VALUES ($1,'ADAPTER_INVOCATION_STARTED',$2,'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1',$3,$4,$5,$6,$7) RETURNING *`;
-    const nextResolutionId = async (client: Client) => Number((await client.query(`SELECT nextval(pg_get_serial_sequence('"ExternalSignalBrokerSendResolution"','id')) AS id`)).rows[0].id);
-    type ExtraFenceStage = 'before-first' | 'between' | 'after-pair';
-    const transactionA = async (g: Ready, order: 'resolution-first' | 'marker-first', options: { client?: Client; commit?: boolean; extraFence?: boolean; extraFenceStage?: ExtraFenceStage } = {}) => {
-      const client = options.client ?? await connect();
-      await client.query('BEGIN');
-      try {
-        const permission = (await client.query(`SELECT * FROM "ExternalSignalBrokerSendPermission" WHERE "orderIntentId"=$1`, [g.intentId])).rows[0];
-        const resolutionId = await nextResolutionId(client);
-        const resolution = () => client.query(consumedSql, [resolutionId, g.intentId, permission.id, permission.tradingViewDispatchConsumptionId, permission.marketPolicyDispatchConsumptionId]);
-        const marker = () => client.query(markerSql, [g.claimId, JSON.stringify({ protocol: 'TRADINGVIEW_C3C_ADAPTER_INVOCATION_STARTED_V1' }), resolutionId, permission.id, g.intentId, paperId, g.clientOrderId]);
-        const diagnostic = () => client.query(`INSERT INTO "EntryExposureClaimEvent" ("claimId","eventType","evidenceJson") VALUES ($1,'C3C_TEST_DIAGNOSTIC','{}')`, [g.claimId]);
-        const extraFenceStage = options.extraFenceStage ?? (options.extraFence ? 'after-pair' : undefined);
-        if (extraFenceStage === 'before-first') await diagnostic();
-        if (order === 'resolution-first') {
-          await resolution();
-          if (extraFenceStage === 'between') await diagnostic();
-          await marker();
-        } else {
-          await marker();
-          if (extraFenceStage === 'between') await diagnostic();
-          await resolution();
-        }
-        if (extraFenceStage === 'after-pair') await diagnostic();
-        if (options.commit === false) return { client, resolutionId };
-        await client.query('COMMIT');
-        if (!options.client) await client.end();
-        return { client, resolutionId };
-      } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined);
-        if (!options.client) await client.end().catch(() => undefined);
-        throw error;
-      }
-    };
 
     it('observes a position after waiting for in-flight A without advancing its fence', async () => {
       const g = await ready('cp1-a-position', { decision: false });

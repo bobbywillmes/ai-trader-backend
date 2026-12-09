@@ -182,6 +182,47 @@ describe('trading account credential verification service', () => {
     expect(mocks.invalidateLiveWriteApprovals).toHaveBeenCalled();
   });
 
+  it('writes the same verification instant twice at T and a distinct instant at T+1 ms', async () => {
+    const verifiedAt = new Date('2026-12-04T00:00:00.000Z');
+    mocks.tradingAccountFindUnique.mockResolvedValue({
+      id: 1,
+      status: TradingAccountStatus.PAUSED,
+      tradingEnabled: false,
+      killSwitchEnabled: true,
+      credential: {
+        id: 10,
+        status: BrokerCredentialStatus.ACTIVE,
+        keyFingerprint: 'sha256:fingerprint',
+        revokedAt: null,
+        updatedAt: verifiedAt,
+        verifiedAt,
+      },
+    });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(verifiedAt);
+    try {
+      await expect(verifyTradingAccountCredential(1, 7)).resolves.toMatchObject({ ok: true });
+      await expect(verifyTradingAccountCredential(1, 7)).resolves.toMatchObject({ ok: true });
+      const sameInstantWrite = {
+        where: { id: 10 },
+        data: { status: BrokerCredentialStatus.ACTIVE, verifiedAt, lastFailedAt: null, revokedAt: null },
+      };
+      expect(mocks.tradingAccountCredentialUpdate).toHaveBeenNthCalledWith(1, sameInstantWrite);
+      expect(mocks.tradingAccountCredentialUpdate).toHaveBeenNthCalledWith(2, sameInstantWrite);
+
+      const newerInstant = new Date(verifiedAt.getTime() + 1);
+      vi.setSystemTime(newerInstant);
+      await expect(verifyTradingAccountCredential(1, 7)).resolves.toMatchObject({ ok: true });
+      expect(mocks.tradingAccountCredentialUpdate).toHaveBeenNthCalledWith(3, {
+        ...sameInstantWrite,
+        data: { ...sameInstantWrite.data, verifiedAt: newerInstant },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('marks credentials invalid and keeps trading disabled on verification failure', async () => {
     mocks.getNormalizedAccount.mockRejectedValue(new Error('401 secret rejected'));
     mocks.getTradingAccountForAdmin.mockResolvedValue({ id: 1, status: 'ERROR' });

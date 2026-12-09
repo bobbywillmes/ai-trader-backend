@@ -198,17 +198,39 @@ export async function assessDatabaseSecurity(query: SqlRows, options: Assessment
   // diagnostic inspects another role, and its report never authorizes broker readiness.
   const roleName = options.mode === 'ADMIN_DIAGNOSTIC' ? (options.inspectRole ?? null) : (identity?.currentUser ?? null);
 
-  // 1. Every application function pins the trusted path; none is SECURITY DEFINER; none has a foreign owner setting drift.
-  const functions = await gather('Function audit', () => query<{ fn: string; prosecdef: boolean; pinned: boolean; paths: string[] }>(
+  // 1. Every application routine pins the trusted path and carries its exact approved configuration.
+  const functions = await gather('Function audit', () => query<{ fn: string; prosecdef: boolean; pinned: boolean; paths: string[]; configuration: string; invalidConfig: boolean; invalidAuthorizationConfig: boolean }>(
     `SELECT p.oid::regprocedure::text AS fn, p.prosecdef,
             ($1::text = ANY (coalesce(p.proconfig, ARRAY[]::text[]))) AS pinned,
-            ARRAY(SELECT c FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) c WHERE c LIKE 'search_path=%') AS paths
+            ARRAY(SELECT c FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) c WHERE c LIKE 'search_path=%') AS paths,
+            array_to_json(coalesce(p.proconfig, '{}'::text[]))::text AS configuration,
+            (p.proconfig IS DISTINCT FROM CASE
+               WHEN p.oid = to_regprocedure('public.b2_local_digest(integer,integer,integer,timestamp,uuid)')
+                 THEN ARRAY['search_path=pg_catalog, public, pg_temp', 'jit=off']::text[]
+               ELSE ARRAY[$1::text]
+             END) AS "invalidConfig",
+            (n.nspname = 'public' AND p.pronargs = 0
+             AND p.proname IN ('b2_publication_authorized', 'b2_fixture_closure_authorized')
+             AND p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public, pg_temp']::text[])
+                AS "invalidAuthorizationConfig"
      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang
      WHERE n.nspname=current_schema() AND p.prokind IN ('f','p') AND l.lanname NOT IN ('c','internal')
        AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')
      ORDER BY 1`, [trustedSearchPath(schema)]), findings);
   if ('value' in functions) {
     const unpinned = functions.value.filter(row => !row.pinned);
+    const invalidConfig = functions.value.filter(row => row.invalidConfig);
+    if (invalidConfig.length) findings.push({
+      code: 'FUNCTION_CONFIG_DRIFT',
+      message: 'Application routines must carry their exact approved ordered configuration.',
+      detail: invalidConfig.map(({ fn, configuration }) => ({ fn, configuration })),
+    });
+    const invalidAuthorizationConfig = functions.value.filter(row => row.invalidAuthorizationConfig);
+    if (invalidAuthorizationConfig.length) findings.push({
+      code: 'B2_AUTHORIZATION_FUNCTION_CONFIG_DRIFT',
+      message: 'B2 authorization predicates must have exactly the approved search_path and no other settings.',
+      detail: invalidAuthorizationConfig.map(row => row.fn),
+    });
     if (unpinned.length) findings.push({ code: 'FUNCTION_SEARCH_PATH_UNPINNED', message: `${unpinned.length} application function(s) lack the trusted search_path; a CREATE OR REPLACE discards it.`, detail: unpinned.map(row => ({ fn: row.fn, paths: row.paths })) });
     const definers = functions.value.filter(row => row.prosecdef);
     if (definers.length) findings.push({ code: 'FUNCTION_SECURITY_DEFINER', message: `${definers.length} application function(s) are SECURITY DEFINER; the guards must run with the caller's privileges.`, detail: definers.map(row => row.fn) });
@@ -256,6 +278,109 @@ export async function assessDatabaseSecurity(query: SqlRows, options: Assessment
     // The 27 critical triggers above remain an additional, narrower check; this covers every reviewed trigger.
     if (drift.triggersMissing.length) findings.push({ code: 'PROTECTED_TRIGGER_MISSING', message: `${drift.triggersMissing.length} reviewed trigger(s) are missing from the schema.`, detail: drift.triggersMissing });
     if (drift.triggersUnreviewed.length) findings.push({ code: 'TRIGGER_NOT_IN_MANIFEST', message: `${drift.triggersUnreviewed.length} trigger(s) are not in the reviewed security manifest.`, detail: drift.triggersUnreviewed });
+  }
+
+  const publicationAcl = await gather('B2 function privilege audit', () => query<{ function_name: string; grantee: string }>(
+    `SELECT DISTINCT p.proname AS function_name,
+       CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee) END AS grantee
+     FROM pg_proc p
+     CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+     WHERE p.oid IN (to_regprocedure('public.b2_publication_authorized()'),
+                     to_regprocedure('public.b2_local_digest(integer,integer,integer,timestamp,uuid)'),
+                     to_regprocedure('public.b2_proof_failure(public."PaperAssuranceAttempt",timestamptz)'),
+                     to_regprocedure('public.b2_fixture_closure_authorized()'),
+                     to_regprocedure('public.b2_closure_identity_matches(uuid)'),
+                     to_regprocedure('public.b2_guard_fixture_closure()'),
+                     to_regprocedure('public.b2_guard_episode_history()'),
+                     to_regprocedure('public.b2_advance_episode(integer,integer,integer,timestamp,integer,integer,text)'),
+                     to_regprocedure('public.b2_inspect_fixture_episode(integer,integer,integer,timestamp)'),
+                     to_regprocedure('public.b2_guard_policy_definition()'),
+                     to_regprocedure('public.b2_virgin_account(integer)'),
+                     to_regprocedure('public.b2_guard_fixture_epoch()'),
+                     to_regprocedure('public.b2_guard_epoch_event()'),
+                     to_regprocedure('public.b2_guard_epoch_slot()'),
+                     to_regprocedure('public.b2_apply_epoch_slot()'),
+                     to_regprocedure('public.b2_guard_scope_event()'),
+                     to_regprocedure('public.b2_guard_attempt_history()'),
+                     to_regprocedure('public.b2_frame(bytea)'),
+                     to_regprocedure('public.b2_binary64(double precision)'),
+                     to_regprocedure('public.b2_utc_microseconds(timestamp)'),
+                     to_regprocedure('public.b2_account_configuration(integer,uuid)'),
+                     to_regprocedure('public.b2_position_projection(integer,integer)'),
+                     to_regprocedure('public.b2_epoch_projection(integer,uuid)'),
+                     to_regprocedure('public.b2_provider_decimal(jsonb)'),
+                     to_regprocedure('public.b2_provider_identifier(jsonb)'),
+                     to_regprocedure('public.b2_order_intent_row_projection(integer)'),
+                     to_regprocedure('public.b2_broker_order_row_projection(integer)'),
+                     to_regprocedure('public.b2_broker_activity_row_projection(integer)'),
+                     to_regprocedure('public.b2_claim_row_projection(integer)'),
+                     to_regprocedure('public.b2_credential_ciphertext_digest(text,text,text,text)'),
+                     to_regprocedure('public.b2_credential_projection(integer,text)'),
+                     to_regprocedure('public.b2_b1_account_contradiction(integer,text,text,bigint)'),
+                     to_regprocedure('public.b2_b1_episode_eligible(integer,integer,integer,timestamp,text,text,bigint,uuid,bigint,timestamptz,integer)'))
+       AND acl.grantee <> p.proowner`), findings);
+  if ('value' in publicationAcl && publicationAcl.value.length) {
+    findings.push({ code: 'B2_FUNCTION_EXECUTE_GRANTED', message: 'Protected B2 functions have non-owner grants.', detail: publicationAcl.value });
+  }
+
+  const b2FunctionOwner = await gather('B2 function ownership audit', () => query<{ function_name: string; owner: string }>(
+    `SELECT p.proname AS function_name, pg_get_userbyid(p.proowner) AS owner
+     FROM pg_proc p
+     JOIN pg_class migrations ON migrations.oid = to_regclass('public."_prisma_migrations"')
+     WHERE p.oid IN (to_regprocedure('public.b2_publication_authorized()'),
+                     to_regprocedure('public.b2_local_digest(integer,integer,integer,timestamp,uuid)'),
+                     to_regprocedure('public.b2_proof_failure(public."PaperAssuranceAttempt",timestamptz)'),
+                     to_regprocedure('public.b2_fixture_closure_authorized()'),
+                     to_regprocedure('public.b2_closure_identity_matches(uuid)'),
+                     to_regprocedure('public.b2_guard_fixture_closure()'),
+                     to_regprocedure('public.b2_guard_episode_history()'),
+                     to_regprocedure('public.b2_advance_episode(integer,integer,integer,timestamp,integer,integer,text)'),
+                     to_regprocedure('public.b2_inspect_fixture_episode(integer,integer,integer,timestamp)'),
+                     to_regprocedure('public.b2_guard_policy_definition()'),
+                     to_regprocedure('public.b2_virgin_account(integer)'),
+                     to_regprocedure('public.b2_guard_fixture_epoch()'),
+                     to_regprocedure('public.b2_guard_epoch_event()'),
+                     to_regprocedure('public.b2_guard_epoch_slot()'),
+                     to_regprocedure('public.b2_apply_epoch_slot()'),
+                     to_regprocedure('public.b2_guard_scope_event()'),
+                     to_regprocedure('public.b2_guard_attempt_history()'),
+                     to_regprocedure('public.b2_frame(bytea)'),
+                     to_regprocedure('public.b2_binary64(double precision)'),
+                     to_regprocedure('public.b2_utc_microseconds(timestamp)'),
+                     to_regprocedure('public.b2_account_configuration(integer,uuid)'),
+                     to_regprocedure('public.b2_position_projection(integer,integer)'),
+                     to_regprocedure('public.b2_epoch_projection(integer,uuid)'),
+                     to_regprocedure('public.b2_provider_decimal(jsonb)'),
+                     to_regprocedure('public.b2_provider_identifier(jsonb)'),
+                     to_regprocedure('public.b2_order_intent_row_projection(integer)'),
+                     to_regprocedure('public.b2_broker_order_row_projection(integer)'),
+                     to_regprocedure('public.b2_broker_activity_row_projection(integer)'),
+                     to_regprocedure('public.b2_claim_row_projection(integer)'),
+                     to_regprocedure('public.b2_credential_ciphertext_digest(text,text,text,text)'),
+                     to_regprocedure('public.b2_credential_projection(integer,text)'),
+                     to_regprocedure('public.b2_b1_account_contradiction(integer,text,text,bigint)'),
+                     to_regprocedure('public.b2_b1_episode_eligible(integer,integer,integer,timestamp,text,text,bigint,uuid,bigint,timestamptz,integer)'))
+       AND p.proowner <> migrations.relowner`), findings);
+  if ('value' in b2FunctionOwner && b2FunctionOwner.value.length) {
+    findings.push({ code: 'B2_FUNCTION_OWNER_DRIFT', message: 'Protected B2 functions have a different owner from the migration ledger.', detail: b2FunctionOwner.value });
+  }
+
+  const b2Relations = await gather('B2 policy relation audit', () => query<{ relation: string; grantee: string }>(
+    `SELECT DISTINCT c.relname AS relation,
+       CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee) END AS grantee
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
+     WHERE n.nspname = 'public' AND c.relkind = 'r'
+       AND c.relname IN ('PaperAssuranceAssumptionSet', 'PaperAssurancePolicyVersion',
+                        'PaperAssuranceFixtureIdentity', 'PaperAssuranceEligibilityEpoch',
+                        'PaperAssuranceActiveEpoch', 'PaperAssuranceEpochEvent',
+                        'PaperAssuranceScopeEvent', 'PaperAssuranceAttempt',
+                        'PaperAssuranceEpisodeHead', 'PaperAssuranceEpisodeEvent',
+                        'PaperAssuranceFixtureClosureEvidence', 'PaperAssuranceFixtureClosureTerminal')
+       AND acl.grantee <> c.relowner`), findings);
+  if ('value' in b2Relations && b2Relations.value.length) {
+    findings.push({ code: 'B2_POLICY_RELATION_GRANTED', message: 'B2 policy relations have non-owner grants.', detail: b2Relations.value });
   }
 
   // 4. The runtime role.
@@ -346,6 +471,7 @@ export async function readSecurityCatalog(query: SqlRows): Promise<SecurityCatal
     `SELECT p.proname::text || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS signature,
             l.lanname::text AS language, p.provolatile::text AS volatility, p.prokind::text AS kind, p.prosecdef AS "securityDefiner",
             p.proisstrict AS strict, pg_get_function_result(p.oid) AS result,
+            array_to_json(coalesce(p.proconfig, '{}'::text[]))::text AS configuration,
             ${bodyDigestSql("p.prosrc || coalesce(pg_get_function_sqlbody(p.oid), '')")} AS "bodySha256"
      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang
      WHERE n.nspname=current_schema() AND p.prokind IN ('f','p') AND l.lanname NOT IN ('c','internal')

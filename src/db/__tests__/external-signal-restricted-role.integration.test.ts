@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createTradingViewGraphFixture } from './tradingview-graph.fixture.js';
-import { assessDatabaseSecurity, CRITICAL_TRIGGERS, type SecurityReadinessMode } from '../../services/database-security-readiness.service.js';
+import { SECURITY_MANIFEST } from '../../services/database-security-manifest.js';
+import { assessDatabaseSecurity, compareWithManifest, CRITICAL_TRIGGERS, readSecurityCatalog, type SecurityReadinessMode } from '../../services/database-security-readiness.service.js';
 
 vi.mock('../../services/risk-gate.service.js', () => ({
   evaluateOrderRisk: vi.fn(async () => ({ allowed: true, statusCode: 200, reason: 'allowed', details: { rule: 'restricted-role' } })),
@@ -17,12 +18,17 @@ vi.mock('../../services/risk-gate.service.js', () => ({
 const enabled = process.env.RUN_RESTRICTED_ROLE_TESTS === '1' && process.env.DATABASE_URL;
 
 const TRUSTED_PATH = 'search_path=pg_catalog, public, pg_temp';
+const DIGEST = 'public.b2_local_digest(integer,integer,integer,timestamp,uuid)';
+const DIGEST_IDENTITY = 'b2_local_digest(account_id integer, position_id integer, security_id integer, opened_at timestamp without time zone, epoch_id uuid)';
 // The catalog audit: every function the application schema owns, other than extension members and C or
 // internal routines, must carry exactly the trusted function-level path.
 const applicationFunctions = `FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang
   WHERE n.nspname='public' AND p.prokind IN ('f','p') AND l.lanname NOT IN ('c','internal')
     AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')`;
 const unpinnedFunctionsSql = `SELECT p.oid::regprocedure::text AS fn, p.proconfig ${applicationFunctions} AND NOT ('${TRUSTED_PATH}' = ANY (coalesce(p.proconfig, ARRAY[]::text[])))`;
+const unauthorizedConfigurationsSql = `SELECT p.oid::regprocedure::text AS fn, p.proconfig ${applicationFunctions}
+  AND p.proconfig IS DISTINCT FROM CASE WHEN p.oid = to_regprocedure('${DIGEST}')
+    THEN ARRAY['${TRUSTED_PATH}', 'jit=off'] ELSE ARRAY['${TRUSTED_PATH}'] END ORDER BY 1`;
 const releaseSql = `UPDATE public."EntryExposureClaim" SET status='RELEASED',"releasedAt"=now(),"releaseReason"='hostile' WHERE id=$1`;
 const resetLifecycleSql = `UPDATE public."OrderIntent" SET status='pending' WHERE id=$1`;
 const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_order_intent_dispatch_quarantine()'];
@@ -65,6 +71,15 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
     }
     process.env.DATABASE_URL = sourceUrl;
     vi.unstubAllGlobals();
+  });
+
+  it('denies runtime reads of protected B2 tables', async () => {
+    const { rows } = await superDb.query(`SELECT format('%I.%I', schemaname, tablename) AS name
+      FROM pg_tables WHERE schemaname='public' AND starts_with(tablename, 'PaperAssurance') ORDER BY tablename`);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const { name } of rows) {
+      await expect(app.query(`SELECT 1 FROM ${name} LIMIT 1`)).rejects.toMatchObject({ code: '42501' });
+    }
   });
 
   it('holds no administrative attribute, membership or table ownership', async () => {
@@ -224,7 +239,9 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
     const shadow = async (client: Client, tables: string[]) => {
       for (const table of tables) await client.query(`CREATE TEMP TABLE "${table}" (LIKE public."${table}")`);
     };
-    const allTables = async () => (await superDb.query(`SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename<>'_prisma_migrations' ORDER BY 1`)).rows.map(row => row.tablename as string);
+    const runtimeReadableTables = async () => (await app.query(`SELECT tablename FROM pg_tables
+      WHERE schemaname='public' AND tablename<>'_prisma_migrations'
+        AND has_table_privilege(format('%I.%I', schemaname, tablename), 'SELECT') ORDER BY 1`)).rows.map(row => row.tablename as string);
     const claimState = async (claimId: number) => (await app.query(`SELECT status,"releasedAt" IS NOT NULL AS released FROM "EntryExposureClaim" WHERE id=$1`, [claimId])).rows[0];
     const intentStatus = async (intentId: number) => (await app.query(`SELECT status FROM "OrderIntent" WHERE id=$1`, [intentId])).rows[0].status as string;
     const attempt = (client: Client, sql: string, id: number) => client.query(sql, [id]).then(() => null, (error: Error) => error);
@@ -257,8 +274,14 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
 
     it('audits the catalog: every application function pins exactly the trusted path, none is SECURITY DEFINER, ownership is unchanged', async () => {
       expect((await superDb.query(unpinnedFunctionsSql)).rows).toEqual([]);
-      const counted = (await superDb.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE l.lanname='plpgsql')::int AS plpgsql, count(*) FILTER (WHERE p.prosecdef)::int AS definers, count(*) FILTER (WHERE pg_get_userbyid(p.proowner)<>'ai_trader_migrator')::int AS foreign_owner, count(*) FILTER (WHERE array_length(p.proconfig,1)<>1)::int AS extra_settings ${applicationFunctions}`)).rows[0];
-      expect(counted).toEqual({ total: 170, plpgsql: 153, definers: 0, foreign_owner: 0, extra_settings: 0 });
+      const counted = (await superDb.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE l.lanname='plpgsql')::int AS plpgsql, count(*) FILTER (WHERE p.prosecdef)::int AS definers, count(*) FILTER (WHERE pg_get_userbyid(p.proowner)<>'ai_trader_migrator')::int AS foreign_owner ${applicationFunctions}`)).rows[0];
+      const reviewed = Object.values(SECURITY_MANIFEST.functions);
+      expect(counted).toEqual({
+        total: reviewed.length,
+        plpgsql: reviewed.filter(fn => fn.language === 'plpgsql').length,
+        definers: 0, foreign_owner: 0,
+      });
+      expect((await superDb.query(unauthorizedConfigurationsSql)).rows).toEqual([]);
     });
 
     it('closes nested name resolution: every application function that another application function calls is itself pinned', async () => {
@@ -295,8 +318,9 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
       expect(result.intent).toBe('submitting');
     });
 
-    it('rejects both attacks even when every application relation is shadowed by an empty temporary table', async () => {
-      const tables = await allTables();
+    it('rejects both attacks even when every runtime-readable application relation is shadowed by an empty temporary table', async () => {
+      const tables = await runtimeReadableTables();
+      expect(tables).not.toContain('PaperAssuranceActiveEpoch');
       expect(tables.length).toBeGreaterThan(100);
       const a = await attackA(await connect('ai_trader_app', 'SET search_path = pg_temp, public'), `shadow-all-a-${next()}`, tables);
       expect(a.error?.message).toMatch(/current uncontradicted|possible-delivery/);
@@ -621,6 +645,163 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
       expect(await snapshot()).toEqual(before);
     });
 
+    describe('exact B2 digest function configuration', () => {
+      const approved = [TRUSTED_PATH, 'jit=off'];
+      const alter = `ALTER FUNCTION ${DIGEST}`;
+      const catalog = () => readSecurityCatalog(rowsOf(sec));
+      const exactState = async () => {
+        expect((await sec.query(unauthorizedConfigurationsSql)).rows).toEqual([]);
+        expect(await catalog()).toEqual({ functions: SECURITY_MANIFEST.functions, triggers: SECURITY_MANIFEST.triggers });
+      };
+      const withMutation = async (run: () => Promise<void>) => {
+        await sec.query('BEGIN');
+        try {
+          await sec.query('SAVEPOINT configuration_probe');
+          await run();
+        } finally {
+          try {
+            await sec.query('ROLLBACK TO SAVEPOINT configuration_probe');
+            await exactState();
+          } finally {
+            await sec.query('ROLLBACK');
+          }
+        }
+      };
+      const replaceDigest = async (config: string, rename = false) => {
+        const { rows: [digest] } = await sec.query('SELECT prosrc FROM pg_proc WHERE oid = $1::regprocedure', [DIGEST]);
+        const identity = rename ? DIGEST_IDENTITY.replace('account_id integer', 'probe_account_id integer') : DIGEST_IDENTITY;
+        if (rename) {
+          // Preserve the body verbatim so this control changes only the catalog identity.
+          await sec.query('SET LOCAL check_function_bodies=off');
+          await sec.query(`DROP FUNCTION ${DIGEST}`);
+        }
+        await sec.query(`CREATE OR REPLACE FUNCTION public.${identity} RETURNS bytea
+          LANGUAGE sql STABLE SECURITY INVOKER ${config} AS $configuration_probe$${digest.prosrc}$configuration_probe$`);
+      };
+      const path = 'SET search_path = pg_catalog, public, pg_temp';
+      const mutations: Array<{
+        name: string;
+        actual: string[] | null;
+        sql?: string[];
+        replacement?: string;
+        target?: string;
+        rename?: boolean;
+        unreviewed?: boolean;
+        predicate?: boolean;
+      }> = [
+        { name: '1 RESET jit', sql: [`${alter} RESET jit`], actual: [TRUSTED_PATH] },
+        { name: '2 SET jit=on', sql: [`${alter} SET jit=on`], actual: [TRUSTED_PATH, 'jit=on'] },
+        { name: '2 SET jit=false', sql: [`${alter} SET jit=false`], actual: [TRUSTED_PATH, 'jit=false'] },
+        { name: '3 add statement_timeout', sql: [`${alter} SET statement_timeout='1s'`], actual: [...approved, 'statement_timeout=1s'] },
+        { name: '3 add work_mem', sql: [`${alter} SET work_mem='8MB'`], actual: [...approved, 'work_mem=8MB'] },
+        { name: '4 reorder search_path', sql: [`${alter} RESET search_path`, `${alter} ${path}`], actual: ['jit=off', TRUSTED_PATH] },
+        { name: '5 replace with only search_path', replacement: path, actual: [TRUSTED_PATH] },
+        { name: '6 replace with no configuration', replacement: '', actual: null },
+        { name: '7 add jit=off to another function', sql: ['ALTER FUNCTION public.assert_strategy_market_policy_prepared() SET jit=off'],
+          target: 'assert_strategy_market_policy_prepared()', actual: approved },
+        { name: '8 add a digest overload', sql: [`CREATE FUNCTION public.b2_local_digest(integer) RETURNS bytea
+          LANGUAGE sql STABLE ${path} SET jit=off AS $$ SELECT NULL::bytea $$`],
+          target: 'b2_local_digest(integer)', actual: approved, unreviewed: true },
+        ...['b2_publication_authorized()', 'b2_fixture_closure_authorized()'].map(target => ({
+          name: `9 add jit=off to ${target}`, sql: [`ALTER FUNCTION public.${target} SET jit=off`],
+          target, actual: approved, predicate: true,
+        })),
+        { name: '10 recreate with a renamed parameter', replacement: `${path} SET jit=off`, rename: true, actual: approved },
+      ];
+      it.each(mutations)('$name', async (mutation) => {
+        await withMutation(async () => {
+          for (const sql of mutation.sql ?? []) await sec.query(sql);
+          if (mutation.replacement !== undefined) await replaceDigest(mutation.replacement, mutation.rename);
+          const drift = compareWithManifest(await catalog());
+          const report = await assessDatabaseSecurity(rowsOf(sec), { mode: 'ADMIN_DIAGNOSTIC', inspectRole: 'ai_trader_app' });
+          const unexpected = (await sec.query(unauthorizedConfigurationsSql)).rows;
+          if (mutation.rename) {
+            const renamed = DIGEST_IDENTITY.replace('account_id integer', 'probe_account_id integer');
+            expect(unexpected).toEqual([]);
+            expect(drift.functionsMissing).toEqual([DIGEST_IDENTITY]);
+            expect(drift.functionsUnreviewed).toEqual([renamed]);
+            expect(report.findings.map(({ code }) => code)).toEqual(expect.arrayContaining(['PROTECTED_FUNCTION_MISSING', 'FUNCTION_NOT_IN_MANIFEST']));
+            return;
+          }
+          const target = mutation.target ?? DIGEST_IDENTITY;
+          const signature = mutation.target ?? 'b2_local_digest(integer,integer,integer,timestamp without time zone,uuid)';
+          expect(unexpected).toEqual([{ fn: signature, proconfig: mutation.actual }]);
+          expect(report.findings).toContainEqual(expect.objectContaining({ code: 'FUNCTION_CONFIG_DRIFT',
+            detail: [{ fn: signature, configuration: JSON.stringify(mutation.actual ?? []) }] }));
+          if (mutation.unreviewed) {
+            expect(drift.functionsUnreviewed).toEqual([target]);
+            expect(report.findings.map(({ code }) => code)).toContain('FUNCTION_NOT_IN_MANIFEST');
+          } else {
+            expect(drift.functionsChanged).toEqual([{ function: target, fields: ['configuration'] }]);
+            expect(report.findings.map(({ code }) => code)).toContain('PROTECTED_FUNCTION_CHANGED');
+          }
+          if (mutation.predicate) expect(report.findings.map(({ code }) => code)).toContain('B2_AUTHORIZATION_FUNCTION_CONFIG_DRIFT');
+          if (mutation.actual === null) expect(report.findings.map(({ code }) => code)).toContain('FUNCTION_SEARCH_PATH_UNPINNED');
+        });
+      });
+
+      it('preserves the exact inventory when the canonical global search-path block is reapplied', async () => {
+        const migration = await readFile('prisma/migrations/20261204160000_prospective_paper_assurance_foundation/migration.sql', 'utf8');
+        const block = migration.match(/DO \$c3a_global\$[\s\S]+?END \$c3a_global\$;/)?.[0];
+        expect(block).toBeDefined();
+        await withMutation(async () => {
+          await sec.query(block!);
+          await exactState();
+        });
+      });
+
+      it('11 restores caller JIT settings after nested digest success and errors', async () => {
+        await withMutation(async () => {
+          await sec.query(`CREATE FUNCTION pg_temp.digest_jit_probe(expect_error boolean) RETURNS text
+            LANGUAGE plpgsql SET jit=on AS $$
+            BEGIN
+              BEGIN
+                PERFORM public.b2_local_digest(-1,-1,-1,timestamp '2026-01-01',gen_random_uuid());
+                IF expect_error THEN RAISE EXCEPTION 'digest unexpectedly completed'; END IF;
+              EXCEPTION WHEN undefined_table THEN
+                IF NOT expect_error THEN RAISE; END IF;
+              END;
+              RETURN current_setting('jit');
+            END $$`);
+          await sec.query('SET LOCAL jit=off');
+          const verify = async (expectError: boolean) => {
+            expect((await sec.query(`SELECT pg_temp.digest_jit_probe($1) AS nested`, [expectError])).rows).toEqual([{ nested: 'on' }]);
+            expect((await sec.query('SHOW jit')).rows).toEqual([{ jit: 'off' }]);
+          };
+          await verify(false);
+          await sec.query('ALTER TABLE public."OrderIntent" RENAME TO "DigestJitProbeOrderIntent"');
+          await verify(true);
+        });
+      });
+
+      it('12 denies runtime digest execution and configuration changes after grants reapplication', async () => {
+        const migrator = new Client({ connectionString: secUrl('ai_trader_migrator') });
+        await migrator.connect();
+        try {
+          await migrator.query(await readFile('docs/database/least-privilege-grants.sql', 'utf8'));
+        } finally {
+          await migrator.end();
+        }
+        await withMutation(async () => {
+          expect((await sec.query(`SELECT pg_get_userbyid(proowner) AS owner,
+            EXISTS (SELECT 1 FROM aclexplode(coalesce(proacl, acldefault('f', proowner)))
+              WHERE grantee=0 AND privilege_type='EXECUTE') AS public_execute,
+            has_function_privilege('ai_trader_app', oid, 'EXECUTE') AS runtime_execute
+            FROM pg_proc WHERE oid=$1::regprocedure`, [DIGEST])).rows)
+            .toEqual([{ owner: 'ai_trader_migrator', public_execute: false, runtime_execute: false }]);
+          for (const sql of [
+            `SELECT public.b2_local_digest(-1,-1,-1,timestamp '2026-01-01',gen_random_uuid())`,
+            `${alter} RESET jit`,
+          ]) {
+            await sec.query('SAVEPOINT runtime_probe');
+            await sec.query('SET LOCAL ROLE ai_trader_app');
+            await expect(sec.query(sql)).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('b2_local_digest') });
+            await sec.query('ROLLBACK TO SAVEPOINT runtime_probe');
+          }
+        });
+      });
+    });
+
     // -------------------------------------------------------------------------------------------
     // Phase 4A.2C3B.1 final corrections: every Hermes finding reproduced as a broker-enabled negative control.
     // -------------------------------------------------------------------------------------------
@@ -724,7 +905,11 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
       });
 
       it('control 4: a runtime TRUNCATE privilege is the only readiness finding while protected descendants still refuse CASCADE', async () => {
-        await sec.query(`GRANT TRUNCATE ON ALL TABLES IN SCHEMA public TO ai_trader_app`);
+        const legacyTables = (await sec.query(`SELECT format('%I.%I', schemaname, tablename) AS name
+          FROM pg_tables WHERE schemaname='public'
+            AND has_table_privilege('ai_trader_app', format('%I.%I', schemaname, tablename), 'SELECT')
+          ORDER BY tablename`)).rows.map(row => row.name).join(', ');
+        await sec.query(`GRANT TRUNCATE ON ${legacyTables} TO ai_trader_app`);
         try {
           expect((await preflight('BROKER_ENABLED')).findings.map(finding => finding.code)).toEqual(['RUNTIME_ROLE_TRUNCATE_PRIVILEGE']);
           expectRefused(brokerCli(), 'RUNTIME_ROLE_TRUNCATE_PRIVILEGE');
@@ -732,7 +917,14 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
           // unacceptable because unprotected application tables can still be truncated.
           await runtime.query('BEGIN');
           try { await expect(runtime.query(`TRUNCATE "EntryExposureClaim" CASCADE`)).rejects.toThrow(/append-only|forbidden/); } finally { await runtime.query('ROLLBACK'); }
-        } finally { await sec.query(`REVOKE TRUNCATE ON ALL TABLES IN SCHEMA public FROM ai_trader_app`); }
+        } finally { await sec.query(`REVOKE TRUNCATE ON ${legacyTables} FROM ai_trader_app`); }
+        await sec.query(`GRANT TRUNCATE ON public."PaperAssuranceActiveEpoch" TO ai_trader_app`);
+        try {
+          expect((await preflight('BROKER_ENABLED')).findings.map(finding => finding.code).sort())
+            .toEqual(['B2_POLICY_RELATION_GRANTED', 'RUNTIME_ROLE_TRUNCATE_PRIVILEGE']);
+        } finally {
+          await sec.query(`REVOKE TRUNCATE ON public."PaperAssuranceActiveEpoch" FROM ai_trader_app`);
+        }
         for (const grant of [`GRANT TRUNCATE ON "EntryExposureClaim" TO ai_trader_app`, `GRANT TRUNCATE ON "Signal" TO PUBLIC`]) {
           try {
             await sec.query(grant);
@@ -856,7 +1048,6 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
       };
 
       it('refuses every reviewed trigger that is missing, including the critical and the otherwise harmless ones', async () => {
-        const { SECURITY_MANIFEST } = await import('../../services/database-security-manifest.js');
         const critical = new Set(CRITICAL_TRIGGERS.map(([table, trigger]) => `${table}/${trigger}`));
         const noncritical = Object.keys(SECURITY_MANIFEST.triggers).filter(key => !critical.has(key));
         expect(noncritical.length).toBeGreaterThan(100);
@@ -930,7 +1121,6 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
         const catalog = await readSecurityCatalog(rowsOf(sec) as never);
         const drift = compareWithManifest(catalog);
         expect(drift, 'regenerate with scripts/generate-database-security-manifest.ts after a migration changes a function or trigger').toEqual({ functionsChanged: [], functionsMissing: [], functionsUnreviewed: [], triggersChanged: [], triggersMissing: [], triggersUnreviewed: [] });
-        expect(Object.keys(SECURITY_MANIFEST.functions)).toHaveLength(170);
         for (const [table, trigger, fn] of CRITICAL_TRIGGERS) expect(SECURITY_MANIFEST.triggers[`${table}/${trigger}`], `${table}/${trigger}`).toMatchObject({ function: `${fn}()`, enabled: 'O', timing: expect.stringMatching(/^(BEFORE|AFTER)$/), scope: expect.stringMatching(/^(ROW|STATEMENT)$/) });
         expect(SECURITY_MANIFEST.migration).toBe((await sec.query(`SELECT migration_name FROM _prisma_migrations ORDER BY migration_name DESC LIMIT 1`)).rows[0].migration_name);
       });

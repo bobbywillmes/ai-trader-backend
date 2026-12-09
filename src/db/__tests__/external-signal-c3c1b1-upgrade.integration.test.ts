@@ -1,6 +1,6 @@
 import 'dotenv/config';
-import { spawnSync } from 'node:child_process';
-import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cp, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from 'pg';
@@ -15,12 +15,12 @@ const BROKER_EVIDENCE_INTEGRITY = '20261203130000_broker_evidence_integrity';
 const enabled = process.env.RUN_DATABASE_INTEGRITY_TESTS === '1' && process.env.DATABASE_URL;
 
 (enabled ? describe : describe.skip).each([
-  { baseline: PERMISSION, migration: ATOMIC_CONSUMPTION, count: 111, baselineCount: 110 },
-  { baseline: ATOMIC_CONSUMPTION, migration: ATOMIC_WITHDRAWAL, count: 112, baselineCount: 111 },
-  { baseline: ATOMIC_WITHDRAWAL, migration: BROKER_EVIDENCE, count: 113, baselineCount: 112 },
-  { baseline: ATOMIC_WITHDRAWAL, migration: BROKER_EVIDENCE_INTEGRITY, count: 114, baselineCount: 112 },
-  { baseline: BROKER_EVIDENCE, migration: BROKER_EVIDENCE_INTEGRITY, count: 114, baselineCount: 113 },
-])('C3C upgrade from $baselineCount to migration $count', ({ baseline, migration, count, baselineCount }) => {
+  { baseline: PERMISSION, migration: ATOMIC_CONSUMPTION, schemaRevision: '858afa4ae6e35d264b3ea8ac1a29fc309d7daecd', count: 111, baselineCount: 110 },
+  { baseline: ATOMIC_CONSUMPTION, migration: ATOMIC_WITHDRAWAL, schemaRevision: '3fb3cb9a80ae106f777c3ea838969d07973fa547', count: 112, baselineCount: 111 },
+  { baseline: ATOMIC_WITHDRAWAL, migration: BROKER_EVIDENCE, schemaRevision: 'eec0af511460a93f7ff122102c79e3fc217912df', count: 113, baselineCount: 112 },
+  { baseline: ATOMIC_WITHDRAWAL, migration: BROKER_EVIDENCE_INTEGRITY, schemaRevision: '106da47bf57478614a576706839227af80757819', count: 114, baselineCount: 112 },
+  { baseline: BROKER_EVIDENCE, migration: BROKER_EVIDENCE_INTEGRITY, schemaRevision: '106da47bf57478614a576706839227af80757819', count: 114, baselineCount: 113 },
+])('C3C upgrade from $baselineCount to migration $count', ({ baseline, migration, schemaRevision, count, baselineCount }) => {
   let disposable: DisposablePostgresDatabase;
   let scratch: string;
   let baselineConfig: string;
@@ -52,17 +52,11 @@ const enabled = process.env.RUN_DATABASE_INTEGRITY_TESTS === '1' && process.env.
     baselineConfig = path.join(scratch, 'baseline.config.ts');
     upgradeConfig = path.join(scratch, 'upgrade.config.ts');
     const schema = path.resolve('prisma/schema.prisma').replaceAll('\\', '/');
-    targetSchema = schema;
-    if (count < 114) {
-      const currentSchema = (await readFile(schema, 'utf8')).split('\n')
-        .filter(line => !/^  b1/.test(line) && !/_b1_(episode|broker_identity)_key/.test(line)).join('\n');
-      const evidenceSection = currentSchema.indexOf('\nenum EvidenceTerminalOutcome {');
-      expect(evidenceSection).toBeGreaterThan(0);
-      targetSchema = path.join(scratch, 'before-broker-evidence.prisma');
-      const oldEvidence = count === 113 ? currentSchema.slice(evidenceSection, currentSchema.indexOf('model BrokerEvidencePageFact {'))
-        .split('\n').filter(line => !/@relation|BrokerEvidencePageFact\[\]|BrokerEvidenceGeneration\[\]|PositionQuantityObservation\[\]|BrokerEvidencePage\[\]|BrokerEvidenceGeneration\?|responseHash String\?|factId BigInt\?|contractVersion Int|broker String @default/.test(line)).join('\n') : '';
-      await writeFile(targetSchema, currentSchema.slice(0, evidenceSection) + oldEvidence);
-    }
+    targetSchema = path.join(scratch, 'historical-schema.prisma');
+    const trustedRepository = process.cwd().replaceAll('\\', '/');
+    await writeFile(targetSchema, execFileSync('git', [
+      '-c', `safe.directory=${trustedRepository}`, 'show', `${schemaRevision}:prisma/schema.prisma`,
+    ]));
     await writeFile(baselineConfig, `export default { schema: ${JSON.stringify(schema)}, migrations: { path: ${JSON.stringify(baselinePath.replaceAll('\\', '/'))} }, datasource: { url: process.env.DATABASE_URL } };\n`);
     await writeFile(upgradeConfig, `export default { schema: ${JSON.stringify(schema)}, migrations: { path: ${JSON.stringify(upgradePath.replaceAll('\\', '/'))} }, datasource: { url: process.env.DATABASE_URL } };\n`);
     const deployedBaseline = prisma(baselineConfig, 'migrate', 'deploy');

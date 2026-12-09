@@ -238,6 +238,43 @@ describeDatabase('B1 broker evidence, PostgreSQL', () => {
     return { position, intent, owned };
   }
 
+  it('requires exact v4 evidence and excludes a rejected page from a different traversal', async () => {
+    const f = await fixture();
+    const { position, owned } = await openingOrder(f);
+    const account = await db.tradingAccount.findUniqueOrThrow({ where: { id: f.accountId } });
+    const entry = { ...fill(f.symbol), order_id: owned.brokerOrderId, cum_qty: '10' };
+    const predecessor = await scan(f.accountId, [[entry], []]);
+    const terminal = await scan(f.accountId, [[entry], []], 2, predecessor.attemptId);
+    const current = (await inspectQuantityEvidence(db, f))!;
+    const observation = await publishQuantityDiagnostic(db, {
+      ...f, attemptId: terminal.attemptId, expectedGeneration: current.generation,
+      expectedVersion: 0n, expectedSample: current.position.sample,
+    });
+    const eligibility = async (version: bigint, cutoff: Date) => {
+      const [result] = await db.$queryRaw<Array<{ eligible: boolean }>>`
+        SELECT public.b2_b1_episode_eligible(${f.accountId}::integer, ${f.positionId}::integer,
+          ${position.securityId}::integer, ${position.openedAt}::timestamptz AT TIME ZONE 'UTC',
+          ${account.brokerAccountId}, 'ALPACA_TRADING', ${version}, ${terminal.attemptId}::uuid,
+          ${current.generation}, ${cutoff}::timestamptz, 1000) AS eligible`;
+      return result?.eligible;
+    };
+    expect(await eligibility(observation.version, observation.observedAt)).toBe(true);
+    expect(await eligibility(observation.version + 1n, observation.observedAt)).toBe(false);
+    expect(await eligibility(observation.version, new Date(observation.observedAt.getTime() + 1000))).toBe(false);
+
+    const unrelated = { ...fill('UNRELATED'), id: 'unrelated-fill', order_id: 'unrelated-order' };
+    const rejected = await acquireBrokerEvidence(db, { async readPage() { return [unrelated]; } }, {
+      accountId: f.accountId, query: { ...query, orderId: unrelated.order_id }, maxPages: 2,
+    });
+    expect(rejected.outcome).toBe('CURSOR_STALLED');
+    expect(await db.brokerEvidencePage.count({ where: { attemptId: rejected.attemptId, rejected: true } })).toBe(1);
+    const [result] = await db.$queryRaw<Array<{ contradiction: boolean }>>`
+      SELECT public.b2_b1_account_contradiction(${f.accountId}::integer, ${account.brokerAccountId},
+        'ALPACA_TRADING', ${current.generation}) AS contradiction`;
+    expect(result?.contradiction).toBe(true);
+    expect(await eligibility(observation.version, observation.observedAt)).toBe(false);
+  });
+
   it.each((['cap', 'error', 'filtered', 'overlap'] as const).flatMap(variant =>
     (['PROVIDER_CREATED_AT', 'CONTAINED_SOURCE_QUERY'] as const).flatMap(basis =>
       (['source', 'comparison'] as const).map(startsFirst => ({ variant, basis, startsFirst })),

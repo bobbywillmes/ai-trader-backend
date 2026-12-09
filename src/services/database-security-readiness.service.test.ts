@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { bodyDigestSql, compareWithManifest, evaluateTriggerOrder, TRIGGER_ORDER_INVARIANTS, type SecurityCatalog, type TriggerCatalogRow } from './database-security-readiness.service.js';
-import type { ManifestTrigger } from './database-security-manifest.js';
+import { SECURITY_MANIFEST, type ManifestTrigger } from './database-security-manifest.js';
 
 const trigger = (overrides: Partial<ManifestTrigger> = {}): ManifestTrigger => ({
   function: 'f()', enabled: 'O', timing: 'BEFORE', events: 'INSERT', scope: 'ROW', when: '', columns: '', arguments: '',
@@ -9,6 +10,21 @@ const trigger = (overrides: Partial<ManifestTrigger> = {}): ManifestTrigger => (
 
 describe('compareWithManifest', () => {
   const manifest = { functions: {}, triggers: { 'A/a_guard': trigger(), 'B/b_audit': trigger({ events: 'UPDATE' }) } };
+
+  it('reports replacement of the B2 constant-false authorization body', () => {
+    const signature = 'b2_publication_authorized()';
+    const catalog: SecurityCatalog = {
+      ...SECURITY_MANIFEST,
+      functions: {
+        ...SECURITY_MANIFEST.functions,
+        [signature]: {
+          ...SECURITY_MANIFEST.functions[signature]!,
+          bodySha256: createHash('sha256').update('SELECT true').digest('hex'),
+        },
+      },
+    };
+    expect(compareWithManifest(catalog).functionsChanged).toEqual([{ function: signature, fields: ['bodySha256'] }]);
+  });
 
   it('reports a reviewed trigger that is absent from the database', () => {
     const catalog: SecurityCatalog = { functions: {}, triggers: { 'A/a_guard': trigger() } };

@@ -25,6 +25,24 @@ B2-C1 may replace raw equality with **`P = R AND S = s0`**, where `s0` is the pr
 
 ### Local digest projection
 
+Hermes approved one exact function-local JIT exception for
+`public.b2_local_digest(integer,integer,integer,timestamp without time zone,uuid)`.
+Its ordered `pg_proc.proconfig` is
+`["search_path=pg_catalog, public, pg_temp","jit=off"]`. Disabling JIT for
+this call keeps compilation overhead from consuming the short fixture proof
+lifetime and preserves the caller's JIT setting. The digest remains a
+migrator-owned, non-strict SQL STABLE SECURITY INVOKER function returning
+`bytea` with its approved body. PUBLIC and runtime roles lack EXECUTE.
+
+Every other applicable application routine outside extensions requires
+`["search_path=pg_catalog, public, pg_temp"]`. Readiness retains the
+trusted-path audit and checks each exact ordered vector, identifying the sole
+exception by its schema-qualified PostgreSQL routine identity. The reviewed
+manifest records the full vector alongside the routine signature and body hash.
+Both production authorization predicates retain the singleton configuration
+and constant-false bodies. The exception grants no runtime inspection or
+production qualification or closure authority.
+
 Digest scope is the full internal account and exact episode, including account-wide competing exposures across securities, directly linked legacy rows and the exact configuration dependencies. Resolve account association through direct account IDs and explicit intent, order, position and claim relationships. Contradictory linkage or an ambiguous row plausibly in scope fails closed. No symbol-only attribution. Use the following allowlisted fields and typed projections. Names for future epoch fields describe contracts.
 
 | Source | Included fields |
@@ -103,6 +121,12 @@ Keep immutable attempts and append-only hold, invalidation and terminal events. 
 | 5 | POLICY_QUALIFIED | Latest attempt is admissible and passes all current predicates, including the final authorization function. |
 
 A committed failed or rejected attempt advances the version and supersedes every earlier proof. An insertion rejected for violating a database invariant commits no attempt and advances no version. No fallback. Never persist STALE. Expiration is `db_now >= T`. Use post-lock `clock_timestamp()` in locked flows.
+
+Hermes confirmed the insertion-time boundary. The final database-clock check follows required locking, local digest computation and evidence validation. An INSERT that passes before T can commit after T with its immutable historical stamp and both contiguous versions intact. An otherwise valid latest attempt inspected at or after T is immediately `STALE / EXPIRED`. The owner-only inspector uses one READ COMMITTED statement snapshot and one materialized database-clock cutoff evaluated within that statement.
+
+Future consumers must use the effective state at a fresh database cutoff. Historical admissibility records that insertion passed the publication checks. Current qualification requires the latest committed attempt, current R/L/E/T and evidence validity, current database authorization, and absence of applicable blocking holds, invalidations or disqualifying terminal state.
+
+The fixture holds the account, canonical broker identity, exposure, epoch, active slot and episode-head locks through transaction end. The attempt uses `FOR KEY SHARE` on the active slot because termination takes `FOR UPDATE` on that exact tuple before deleting it. The episode head is protected by `FOR UPDATE`. Termination and scope invalidation also share the fixture identity transaction lock. These dependencies preserve the existing acquisition order and B1 lock caps.
 
 Future migrations install BEFORE triggers on B2 tables. Under the prescribed locks, the triggers enforce expected-version compare-and-set, contiguous versions beginning at 1, raw-generation equality, PostgreSQL-computed digest, B1 and current epoch binding checks for qualifying candidates, validated terminal closure, append-only history and database stamps for evidence times and expiry. Unique episode/version and terminal event keys backstop triggers. Reject forbidden updates/deletes, reopening and further publication or holds after closure. All writers face the same rules. Fixture entrypoints only supply inputs and transaction setup.
 

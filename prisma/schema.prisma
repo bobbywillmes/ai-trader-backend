@@ -3124,6 +3124,8 @@ enum PositionLifecycleDecisionActorType {
 }
 
 model TrackedPosition {
+  paperAssuranceHeads PaperAssuranceEpisodeHead[]
+  paperAssuranceClosureEvidence PaperAssuranceFixtureClosureEvidence[]
   id               Int       @id @default(autoincrement())
   broker           String
   symbol           String
@@ -4617,4 +4619,228 @@ model BrokerEvidencePageFact {
 
   @@id([attemptId, sequence, ordinal])
   @@index([factId])
+}
+
+model PaperAssuranceAssumptionSet {
+  version    Int      @id
+  definition Json
+  digest     Bytes
+  recordedAt DateTime @default(now()) @db.Timestamptz(6)
+  policies   PaperAssurancePolicyVersion[]
+  epochs     PaperAssuranceEligibilityEpoch[]
+
+  @@unique([version, digest], map: "PaperAssuranceAssumptionSet_identity_key")
+}
+
+model PaperAssuranceFixtureIdentity {
+  accountId           Int    @id
+  brokerAccountNumber String @unique
+  brokerAccountUuid   String @unique @db.Uuid
+  credentialId        Int
+  credentialFingerprint String
+  evidenceReference   String
+  recordedAt          DateTime @default(now()) @db.Timestamptz(6)
+  epochs              PaperAssuranceEligibilityEpoch[]
+
+  @@unique([accountId, brokerAccountNumber, brokerAccountUuid], map: "PaperAssuranceFixtureIdentity_broker_binding_key")
+}
+
+model PaperAssuranceEligibilityEpoch {
+  id                    String @id @db.Uuid
+  accountId             Int
+  namespace             String
+  brokerAccountNumber   String
+  brokerAccountUuid     String @db.Uuid
+  environment           TradingAccountEnvironment
+  endpoint              String
+  credentialId          Int
+  credentialFingerprint String
+  configurationRevision String
+  assumptionVersion     Int
+  assumptionDigest      Bytes
+  assignmentId          Int
+  strategyId            Int
+  subscriptionId        Int
+  securityId            Int
+  providerAssetId       String
+  version               Int
+  publicationEligible   Boolean
+  recordedAt            DateTime @default(now()) @db.Timestamptz(6)
+  identity PaperAssuranceFixtureIdentity @relation(fields: [accountId, brokerAccountNumber, brokerAccountUuid], references: [accountId, brokerAccountNumber, brokerAccountUuid], onDelete: Restrict, onUpdate: Restrict, map: "PaperAssuranceEligibilityEpoch_identity_fkey")
+  assumption PaperAssuranceAssumptionSet @relation(fields: [assumptionVersion, assumptionDigest], references: [version, digest], onDelete: Restrict, onUpdate: Restrict, map: "PaperAssuranceEligibilityEpoch_assumption_fkey")
+  activeSlot PaperAssuranceActiveEpoch?
+  events PaperAssuranceEpochEvent[]
+  history PaperAssuranceScopeEvent[]
+  attempts PaperAssuranceAttempt[]
+  closureEvidence PaperAssuranceFixtureClosureEvidence[]
+
+  @@unique([id, accountId, securityId, brokerAccountNumber, brokerAccountUuid, namespace, environment], map: "PaperAssuranceEligibilityEpoch_frozen_binding_key")
+}
+
+model PaperAssuranceScopeEvent {
+  scopeKey             String
+  version              Int
+  expectedPriorVersion Int
+  expectedEpisodeEventVersion Int?
+  episodeEventVersion Int?
+  sharedEvent PaperAssuranceEpisodeEvent? @relation(fields: [accountId, positionId, securityId, openedAt, episodeEventVersion, kind], references: [accountId, positionId, securityId, openedAt, version, kind], onUpdate: Restrict, onDelete: Restrict, map: "PaperAssuranceScopeEvent_shared_event_fkey")
+  accountId            Int
+  epochId              String? @db.Uuid
+  positionId           Int?
+  securityId           Int?
+  openedAt             DateTime?
+  kind                 String
+  reason               String
+  recordedAt           DateTime @default(now()) @db.Timestamptz(6)
+  epoch PaperAssuranceEligibilityEpoch? @relation(fields: [epochId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([scopeKey, version])
+}
+
+model PaperAssuranceActiveEpoch {
+  epochId             String @id @db.Uuid
+  accountId           Int    @unique
+  brokerAccountNumber String @unique
+  brokerAccountUuid   String @unique @db.Uuid
+  epoch PaperAssuranceEligibilityEpoch @relation(fields: [epochId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+}
+
+model PaperAssuranceEpochEvent {
+  epochId              String @id @db.Uuid
+  accountId            Int
+  version              Int
+  expectedPriorVersion Int
+  disposition          String
+  reason               String
+  recordedAt           DateTime @default(now()) @db.Timestamptz(6)
+  epoch PaperAssuranceEligibilityEpoch @relation(fields: [epochId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+}
+
+model PaperAssurancePolicyVersion {
+  version             Int      @id
+  assumptionVersion   Int
+  assumptionDigest    Bytes
+  maxObservationAgeMs Int
+  maxProofLifetimeMs  Int
+  definition          Json
+  digest              Bytes
+  recordedAt          DateTime @default(now()) @db.Timestamptz(6)
+  assumption PaperAssuranceAssumptionSet @relation(fields: [assumptionVersion, assumptionDigest], references: [version, digest], onDelete: Restrict, onUpdate: Restrict, map: "PaperAssurancePolicyVersion_assumption_fkey")
+  attempts PaperAssuranceAttempt[]
+
+  @@unique([version, digest], map: "PaperAssurancePolicyVersion_identity_key")
+}
+
+model PaperAssuranceAttempt {
+  accountId            Int
+  positionId           Int
+  securityId           Int
+  openedAt             DateTime
+  version              Int
+  expectedEpisodeEventVersion Int
+  episodeEventVersion Int
+  episodeEventKind String @default("ATTEMPT")
+  sharedEvent PaperAssuranceEpisodeEvent @relation(fields: [accountId, positionId, securityId, openedAt, episodeEventVersion, episodeEventKind], references: [accountId, positionId, securityId, openedAt, version, kind], onUpdate: Restrict, onDelete: Restrict, map: "PaperAssuranceAttempt_shared_event_fkey")
+  expectedPriorVersion Int
+  epochId              String @db.Uuid
+  epochVersion         Int
+  orderIntentId        Int
+  brokerOrderId        Int
+  exposureClaimId      Int
+  policyVersion        Int
+  policyDigest         Bytes
+  assumptionVersion    Int
+  assumptionDigest     Bytes
+  b1AttemptId          String @db.Uuid
+  b1ObservationVersion BigInt
+  b1ContractVersion    Int
+  rawGeneration        BigInt
+  localDigest          Bytes?
+  outcome              String
+  historicallyAdmissible Boolean
+  recordedAt           DateTime @default(now()) @db.Timestamptz(6)
+  expiresAt            DateTime @db.Timestamptz(6)
+  epoch PaperAssuranceEligibilityEpoch @relation(fields: [epochId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  policy PaperAssurancePolicyVersion @relation(fields: [policyVersion, policyDigest], references: [version, digest], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([accountId, positionId, securityId, openedAt, version], map: "PaperAssuranceAttempt_pkey")
+}
+
+
+model PaperAssuranceEpisodeHead {
+  accountId Int
+  positionId Int
+  securityId Int
+  openedAt DateTime
+  broker String @default("alpaca")
+  episodeEventVersion Int @default(0)
+  attemptVersion Int @default(0)
+  terminalVersion Int?
+  position TrackedPosition @relation(fields: [positionId, accountId, securityId, openedAt, broker], references: [id, tradingAccountId, securityId, openedAt, broker], onUpdate: Restrict, onDelete: Restrict, map: "PaperAssuranceEpisodeHead_episode_fkey")
+  events PaperAssuranceEpisodeEvent[]
+
+  @@id([accountId, positionId, securityId, openedAt])
+}
+
+model PaperAssuranceEpisodeEvent {
+  accountId Int
+  positionId Int
+  securityId Int
+  openedAt DateTime
+  version Int
+  kind String
+  head PaperAssuranceEpisodeHead @relation(fields: [accountId, positionId, securityId, openedAt], references: [accountId, positionId, securityId, openedAt], onUpdate: Restrict, onDelete: Restrict, map: "PaperAssuranceEpisodeEvent_head_fkey")
+  attempts PaperAssuranceAttempt[]
+  scopeEvents PaperAssuranceScopeEvent[]
+  terminals PaperAssuranceFixtureClosureTerminal[]
+
+  @@id([accountId, positionId, securityId, openedAt, version])
+  @@unique([accountId, positionId, securityId, openedAt, version, kind], map: "PaperAssuranceEpisodeEvent_typed_key")
+}
+
+model PaperAssuranceFixtureClosureEvidence {
+  id String @id @db.Uuid
+  assertionId String @unique
+  accountId Int
+  positionId Int
+  securityId Int
+  openedAt DateTime
+  broker String @default("alpaca")
+  epochId String @db.Uuid
+  brokerAccountNumber String
+  brokerAccountUuid String @db.Uuid
+  namespace String
+  environment TradingAccountEnvironment
+  kind String
+  recordedAt DateTime @default(now()) @db.Timestamptz(6)
+  authorizedAtRecording Boolean
+  position TrackedPosition @relation(fields: [positionId, accountId, securityId, openedAt, broker], references: [id, tradingAccountId, securityId, openedAt, broker], onUpdate: Restrict, onDelete: Restrict, map: "PaperAssuranceFixtureClosureEvidence_episode_fkey")
+  epoch PaperAssuranceEligibilityEpoch @relation(fields: [epochId, accountId, securityId, brokerAccountNumber, brokerAccountUuid, namespace, environment], references: [id, accountId, securityId, brokerAccountNumber, brokerAccountUuid, namespace, environment], onUpdate: Restrict, onDelete: Restrict, map: "PaperAssuranceFixtureClosureEvidence_epoch_fkey")
+  terminals PaperAssuranceFixtureClosureTerminal[]
+
+  @@unique([id, kind, accountId, positionId, securityId, openedAt, broker, epochId, brokerAccountNumber, brokerAccountUuid, namespace, environment], map: "PaperAssuranceFixtureClosureEvidence_identity_key")
+}
+
+model PaperAssuranceFixtureClosureTerminal {
+  evidenceId String @unique @db.Uuid
+  accountId Int
+  positionId Int
+  securityId Int
+  openedAt DateTime
+  broker String @default("alpaca")
+  epochId String @db.Uuid
+  brokerAccountNumber String
+  brokerAccountUuid String @db.Uuid
+  namespace String
+  environment TradingAccountEnvironment
+  kind String
+  eventKind String @default("CLOSURE")
+  expectedEpisodeEventVersion Int
+  episodeEventVersion Int
+  recordedAt DateTime @default(now()) @db.Timestamptz(6)
+  authorizedAtRecording Boolean
+  evidence PaperAssuranceFixtureClosureEvidence @relation(fields: [evidenceId, kind, accountId, positionId, securityId, openedAt, broker, epochId, brokerAccountNumber, brokerAccountUuid, namespace, environment], references: [id, kind, accountId, positionId, securityId, openedAt, broker, epochId, brokerAccountNumber, brokerAccountUuid, namespace, environment], onUpdate: Restrict, onDelete: Restrict, map: "PaperAssuranceFixtureClosureTerminal_evidence_fkey")
+  event PaperAssuranceEpisodeEvent @relation(fields: [accountId, positionId, securityId, openedAt, episodeEventVersion, eventKind], references: [accountId, positionId, securityId, openedAt, version, kind], onUpdate: Restrict, onDelete: Restrict, map: "PaperAssuranceFixtureClosureTerminal_event_fkey")
+
+  @@id([accountId, positionId, securityId, openedAt])
 }
