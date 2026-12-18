@@ -42,6 +42,7 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
 
 (enabled ? describe : describe.skip)('TradingView C3B.2-1 complete consumption guard with real Market Intelligence (PostgreSQL)', () => {
   const fetchSpy = vi.fn(async () => { throw new Error('C3B.2-1 tests forbid broker network access'); });
+  let reportDeadlocks: (() => Promise<void>) | undefined;
   let disposable: DisposablePostgresDatabase;
   let db: Client, observer: Client;
   let fx: Awaited<ReturnType<typeof createTradingViewGraphFixture>>;
@@ -665,6 +666,11 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     vi.stubGlobal('fetch', fetchSpy);
     disposable = await createDisposablePostgresDatabase(process.env.DATABASE_URL!, 'c3b21g');
     await disposable.migrate();
+    const deadlocksBefore = await disposable.deadlockCount();
+    reportDeadlocks = async () => {
+      const deadlocksAfter = await disposable.deadlockCount();
+      console.info(`[deadlocks] external-signal-c3b2-1-consumption-guard: ${deadlocksBefore} -> ${deadlocksAfter} (delta ${deadlocksAfter - deadlocksBefore})`);
+    };
     process.env.DATABASE_URL = disposable.url;
     db = await connect(); observer = await connect();
     fx = await createTradingViewGraphFixture(db);
@@ -727,7 +733,11 @@ type Pair = { ok: true; before: number; afterMi: number; after: number; consumed
     await (await import('../../services/trading-account-workflow-lock.service.js')).closeTradingAccountWorkflowLockPool().catch(() => undefined);
     await svc?.prisma.$disconnect();
     for (const client of open) await client.end().catch(() => undefined);
-    await disposable?.drop();
+    try {
+      await reportDeadlocks?.();
+    } finally {
+      await disposable?.drop();
+    }
     vi.unstubAllGlobals();
   });
 

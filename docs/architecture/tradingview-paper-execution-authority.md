@@ -899,6 +899,18 @@ still dispatchable is retained as unresolved. Broker exposure without a claim ca
 still create an unresolved position-owned claim. A later verified link can attach
 an eligible legacy claim, but cannot change the position's frozen exit authority.
 
+A unique observer fallback can assign a Subscription and its configuration to
+unattributed exposure. The position still freezes BACKEND_MANAGED exit authority
+without exact origin provenance, even if the fallback Subscription specifies
+EXTERNAL_SIGNAL. Repeated observation of the same unresolved position carries no
+contradictory attachment evidence. A distinct observed position can still conflict
+with the position already bound to the claim.
+
+The [M1-R1 executable contract](tradingview-executable-entry-exit-m1-r1.md) specifies
+the pending ownership prerequisite for marked PAPER exposure. The current marked
+claim guard alone does not prevent symbol fallback from supplying a backend exit
+profile before exact marked attribution.
+
 The deterministic probes live in
 `entry-exposure-lifecycle.prisma.integration.test.ts` and
 `external-signal-c3b2-1-consumption-guard.integration.test.ts`. Run them on a disposable

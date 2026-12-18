@@ -582,6 +582,9 @@ export async function attachEntryExposureClaimToPosition(args: {
       return active;
     }
     if (active.status === 'UNRESOLVED') {
+      if (active.trackedPositionId === null || active.trackedPositionId === args.trackedPositionId) {
+        return active;
+      }
       const evidence = {
         claimedTrackedPositionId: active.trackedPositionId,
         observedTrackedPositionId: args.trackedPositionId,

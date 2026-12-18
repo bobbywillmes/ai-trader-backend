@@ -88,6 +88,13 @@ export async function createDisposablePostgresDatabase(sourceUrl: string, label:
       admin,
       database,
       url,
+      async deadlockCount() {
+        const { rows } = await admin.query<{ deadlocks: string }>(
+          'SELECT deadlocks FROM pg_stat_database WHERE datname = $1', [database],
+        );
+        if (!rows[0]) throw new Error(`Missing PostgreSQL statistics for ${database}`);
+        return Number(rows[0].deadlocks);
+      },
       async migrate() {
         assertDisposableDatabaseUrl(url, database);
         const result = spawnSync(

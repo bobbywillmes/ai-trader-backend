@@ -78,6 +78,7 @@ vi.mock('../../services/trading-reference-price.service.js', () => ({
   })),
 }));
 
+let reportDeadlocks: (() => Promise<void>) | undefined;
 let disposable: DisposablePostgresDatabase;
 let prisma: typeof import('../prisma.js').prisma;
 let acquireEntryExposureClaim: typeof import('../../services/entry-exposure-claim.service.js').acquireEntryExposureClaim;
@@ -187,6 +188,11 @@ describePrisma('entry exposure lifecycle with real Prisma services', () => {
   beforeAll(async () => {
     disposable = await createDisposablePostgresDatabase(process.env.DATABASE_URL!, 'entry_lifecycle');
     await disposable.migrate();
+    const deadlocksBefore = await disposable.deadlockCount();
+    reportDeadlocks = async () => {
+      const deadlocksAfter = await disposable.deadlockCount();
+      console.info(`[deadlocks] entry-exposure-lifecycle.prisma: ${deadlocksBefore} -> ${deadlocksAfter} (delta ${deadlocksAfter - deadlocksBefore})`);
+    };
     await disposable.verify();
     process.env.DATABASE_URL = disposable.url;
 
@@ -215,7 +221,11 @@ describePrisma('entry exposure lifecycle with real Prisma services', () => {
     await closeBrokerObservationPrisma();
     await closeTradingAccountWorkflowLockPool();
     await prisma?.$disconnect();
-    await disposable?.drop();
+    try {
+      await reportDeadlocks?.();
+    } finally {
+      await disposable?.drop();
+    }
     process.env.DATABASE_URL = originalDatabaseUrl;
   });
 
@@ -728,6 +738,108 @@ describePrisma('entry exposure lifecycle with real Prisma services', () => {
     } finally {
       await Promise.allSettled([observation, admission]);
     }
+  });
+
+  it('observes exposure only after a queued admission wins the exposure lock', async () => {
+    const account = await createAccount();
+    const security = await createSecurity('FIRST');
+    const identity = { tradingAccountId: account.id, securityId: security.id, symbol: security.symbol };
+    broker.positionsByAccount.set(account.id, [alpacaPosition(security.symbol)]);
+    let admission: ReturnType<typeof acquire> | undefined;
+    let observation: ReturnType<typeof syncTrackedPositionsForAccountUnlocked> | undefined;
+    try {
+      await prisma.$transaction(async (tx) => {
+        await lockPositionExposure(tx, identity);
+        const [holder] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+        admission = acquire(account, security);
+        await waitForAdvisoryWaiters(holder!.pid, 1);
+        observation = syncTrackedPositionsForAccountUnlocked(account.id);
+        await waitForAdvisoryWaiters(holder!.pid, 2);
+      }, { timeout: 8_000 });
+      const owned = await admission;
+      expect(owned).toMatchObject({ duplicate: false });
+      expect(await observation).toMatchObject({ created: 1, symbolErrors: [] });
+      expect(await prisma.entryExposureClaim.findUniqueOrThrow({ where: { id: owned!.claimId } }))
+        .toMatchObject({ status: 'UNRESOLVED', trackedPositionId: null });
+      expect(await prisma.entryExposureClaimEvent.count({
+        where: { claimId: owned!.claimId, eventType: 'POSITION_ATTACHED' },
+      })).toBe(0);
+    } finally {
+      await Promise.allSettled([admission, observation]);
+    }
+  });
+
+  it('preserves fallback assignment and backend exit ownership across repeated unattributed observations', async () => {
+    const account = await createAccount();
+    const security = await createSecurity('REPEAT');
+    const assignment = await createAssignment(account, security, 'observer');
+    await prisma.subscription.update({
+      where: { id: assignment.subscriptionId }, data: { exitManagementMode: 'EXTERNAL_SIGNAL' },
+    });
+    broker.positionsByAccount.set(account.id, [alpacaPosition(security.symbol)]);
+    expect(await syncTrackedPositionsForAccountUnlocked(account.id)).toMatchObject({ created: 1, symbolErrors: [] });
+    const position = await prisma.trackedPosition.findFirstOrThrow({
+      where: { tradingAccountId: account.id, securityId: security.id },
+    });
+    expect(position.subscriptionId).toBe(assignment.subscriptionId);
+    expect(await prisma.positionExitState.findUniqueOrThrow({ where: { trackedPositionId: position.id } }))
+      .toMatchObject({ exitManagementModeSnapshot: 'BACKEND_MANAGED', exitOwnershipProvenance: null });
+    const claim = await prisma.entryExposureClaim.findUniqueOrThrow({ where: { trackedPositionId: position.id } });
+    expect(claim).toMatchObject({ status: 'UNRESOLVED', orderIntentId: null });
+    for (let pass = 0; pass < 2; pass += 1) {
+      expect(await syncTrackedPositionsForAccountUnlocked(account.id)).toMatchObject({ updated: 1, symbolErrors: [] });
+    }
+    expect(await prisma.entryExposureClaimEvent.findMany({
+      where: { claimId: claim.id }, select: { eventType: true },
+    })).toEqual([{ eventType: 'OBSERVED_UNATTRIBUTED_BROKER_POSITION' }]);
+
+    // A distinct episode remains contradictory even if the claim was already unresolved.
+    await prisma.trackedPosition.update({ where: { id: position.id }, data: { status: 'closed', closedAt: new Date() } });
+    expect(await syncTrackedPositionsForAccountUnlocked(account.id)).toMatchObject({ created: 1, symbolErrors: [] });
+    expect(await syncTrackedPositionsForAccountUnlocked(account.id)).toMatchObject({ updated: 1, symbolErrors: [] });
+    const replacement = await prisma.trackedPosition.findFirstOrThrow({
+      where: { tradingAccountId: account.id, securityId: security.id, status: 'open' },
+    });
+    const conflicts = await prisma.entryExposureClaimEvent.findMany({
+      where: { claimId: claim.id, eventType: 'POSITION_ATTACHMENT_CONFLICT' },
+    });
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]?.evidenceJson).toMatchObject({
+      claimedTrackedPositionId: position.id, observedTrackedPositionId: replacement.id,
+    });
+  });
+
+  it('rejects an exact filled intent created after the opening episode', async () => {
+    const account = await createAccount();
+    const security = await createSecurity('NEWER');
+    const assignment = await createAssignment(account, security, 'newer-intent');
+    const owned = await acquire(account, security);
+    const position = await createPosition(account, security);
+    await prisma.trackedPosition.update({
+      where: { id: position.id }, data: { openedAt: new Date('2026-10-18T00:00:00Z') },
+    });
+    await prisma.orderIntent.update({ where: { id: owned.intent.id }, data: {
+      subscriptionId: assignment.subscriptionId, tradingAccountSubscriptionId: assignment.id,
+      createdAt: new Date('2026-10-18T00:01:00Z'), status: 'filled',
+    } });
+    await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'ENTRY_SUBMITTING', eventType: 'TEST_SUBMITTING' });
+    await transitionEntryExposureClaim({ orderIntentId: owned.intent.id, status: 'BROKER_ORDER_ACTIVE', eventType: 'TEST_ACTIVE' });
+    await releaseConfirmedTerminalEntryClaim({ orderIntentId: owned.intent.id, brokerStatus: 'filled' });
+    const order = alpacaOrder({ id: randomUUID(), clientOrderId: owned.intent.clientOrderId!, symbol: security.symbol, status: 'filled', filledQty: '10' });
+    const local = await createLocalBrokerOrder(account, security, owned.intent.id, order);
+    const fill = await prisma.brokerActivity.create({ data: {
+      broker: 'alpaca', mode: 'paper', activityId: randomUUID(), activityType: 'FILL',
+      symbol: security.symbol, side: 'buy', qty: 10, orderId: order.id, orderIntentId: owned.intent.id,
+      brokerOrderRecordId: local.id, rawBrokerJson: { client_order_id: order.client_order_id },
+      tradingAccountId: account.id, transactionTime: new Date('2026-10-18T00:02:00Z'),
+    } });
+    broker.positionsByAccount.set(account.id, [alpacaPosition(security.symbol)]);
+    expect(await syncTrackedPositionsForAccountUnlocked(account.id)).toMatchObject({ updated: 1, symbolErrors: [] });
+    expect(await prisma.orderIntent.findUniqueOrThrow({ where: { id: owned.intent.id } })).toMatchObject({ trackedPositionId: null });
+    expect(await prisma.brokerOrder.findUniqueOrThrow({ where: { id: local.id } })).toMatchObject({ trackedPositionId: null });
+    expect(await prisma.brokerActivity.findUniqueOrThrow({ where: { id: fill.id } })).toMatchObject({ trackedPositionId: null });
+    expect(await prisma.entryExposureClaim.findUniqueOrThrow({ where: { id: owned.claimId } }))
+      .toMatchObject({ status: 'FILLED_AWAITING_POSITION', trackedPositionId: null });
   });
 
   it('rechecks attribution after account deactivation wins the account row', async () => {
