@@ -542,6 +542,7 @@ Table UserSession {
 }
 
 Table TradingAccount {
+  positionOwnerships TrackedPositionOwnership [not null]
   id Int [pk, increment]
   accountHolderUserId Int [not null]
   accountHolder User [not null]
@@ -610,6 +611,7 @@ Table TradingAccount {
   b1Diagnostics PositionQuantityDiagnostic [not null]
 
   indexes {
+    (id, environment) [unique]
     (accountHolderUserId, broker, environment) [unique]
     (broker, environment, brokerAccountId) [unique]
     (id, broker, environment, brokerAccountId) [unique]
@@ -1189,6 +1191,7 @@ Table OrderIntent {
 }
 
 Table ExternalSignalEntryExecutionObligation {
+  positionOwnerships TrackedPositionOwnership [not null]
   id Int [pk, increment]
   orderIntentId Int [unique, not null]
   accountCycleId Int [unique, not null]
@@ -1338,6 +1341,7 @@ Table BrokerOrder {
 }
 
 Table EntryExposureClaim {
+  positionOwnerships TrackedPositionOwnership [not null]
   id Int [pk, increment]
   tradingAccountId Int [not null]
   securityId Int [not null]
@@ -1357,6 +1361,10 @@ Table EntryExposureClaim {
   trackedPosition TrackedPosition
   events EntryExposureClaimEvent [not null]
   externalSignalBrokerSendPermission ExternalSignalBrokerSendPermission
+
+  indexes {
+    (id, tradingAccountId, securityId, orderIntentId) [unique]
+  }
 }
 
 Table EntryExposureClaimEvent {
@@ -2126,6 +2134,7 @@ Table EntryDecision {
 }
 
 Table TrackedPosition {
+  ownerships TrackedPositionOwnership [not null]
   paperAssuranceHeads PaperAssuranceEpisodeHead [not null]
   paperAssuranceClosureEvidence PaperAssuranceFixtureClosureEvidence [not null]
   id Int [pk, increment]
@@ -3271,6 +3280,7 @@ Table PositionQuantityDiagnostic {
 }
 
 Table PositionQuantityObservation {
+  positionOwnerships TrackedPositionOwnership [not null]
   attemptId String [not null]
   positionId Int [not null]
   version BigInt [not null]
@@ -3544,6 +3554,54 @@ Table PaperAssuranceFixtureClosureTerminal {
 
   indexes {
     (accountId, positionId, securityId, openedAt) [pk]
+  }
+}
+
+Table TrackedPositionOwnership {
+  trackedPositionId Int [pk]
+  tradingAccountId Int [not null]
+  securityId Int [not null]
+  episodeOpenedAt DateTime [not null]
+  broker String [not null, default: 'alpaca']
+  environment TradingAccountEnvironment [not null, default: 'PAPER']
+  brokerAccountNumber String
+  brokerAccountUuid String
+  providerAssetId String
+  identityEvidence Json [not null]
+  firstObservationId String [unique, not null]
+  firstObservedAt DateTime [not null]
+  firstObservationEvidence Json [not null]
+  quantityObservationVersion BigInt
+  candidateClaimId Int [not null]
+  candidateOrderIntentId Int [not null]
+  state TrackedPositionOwnershipState [not null, default: 'PENDING_MARKED_ORIGIN']
+  version Int [not null, default: 1]
+  transitionEvidence Json [not null]
+  recordedAt DateTime [default: `now()`, not null]
+  position TrackedPosition [not null]
+  account TradingAccount [not null]
+  candidateClaim EntryExposureClaim [not null]
+  candidateObligation ExternalSignalEntryExecutionObligation [not null]
+  quantityObservation PositionQuantityObservation
+  transitions TrackedPositionOwnershipTransition [not null]
+
+  indexes {
+    (trackedPositionId, candidateOrderIntentId) [unique]
+  }
+}
+
+Table TrackedPositionOwnershipTransition {
+  trackedPositionId Int [not null]
+  version Int [not null]
+  candidateOrderIntentId Int [not null]
+  priorState TrackedPositionOwnershipState
+  nextState TrackedPositionOwnershipState [not null]
+  evidence Json [not null]
+  recordedAt DateTime [not null]
+  ownership TrackedPositionOwnership [not null]
+
+  indexes {
+    (trackedPositionId, version) [pk]
   }
 }
 
@@ -4269,6 +4327,13 @@ Enum QuantityDiagnosticState {
   CLOSED
 }
 
+Enum TrackedPositionOwnershipState {
+  PENDING_MARKED_ORIGIN
+  VERIFIED_MARKED_ORIGIN
+  OWNERSHIP_CONFLICT
+  TERMINAL_WITH_EVIDENCE
+}
+
 Ref: StrategySignalRevision.strategySignalBindingId > StrategySignalBinding.id [delete: Restrict]
 
 Ref: StrategySignalBinding.signalSourceId > ExternalSignalSource.id [delete: Restrict]
@@ -4990,3 +5055,15 @@ Ref: PaperAssuranceFixtureClosureEvidence.(epochId, accountId, securityId, broke
 Ref: PaperAssuranceFixtureClosureTerminal.(evidenceId, kind, accountId, positionId, securityId, openedAt, broker, epochId, brokerAccountNumber, brokerAccountUuid, namespace, environment) > PaperAssuranceFixtureClosureEvidence.(id, kind, accountId, positionId, securityId, openedAt, broker, epochId, brokerAccountNumber, brokerAccountUuid, namespace, environment) [delete: Restrict]
 
 Ref: PaperAssuranceFixtureClosureTerminal.(accountId, positionId, securityId, openedAt, episodeEventVersion, eventKind) > PaperAssuranceEpisodeEvent.(accountId, positionId, securityId, openedAt, version, kind) [delete: Restrict]
+
+Ref: TrackedPositionOwnership.(trackedPositionId, tradingAccountId, securityId, episodeOpenedAt, broker) > TrackedPosition.(id, tradingAccountId, securityId, openedAt, broker) [delete: Restrict]
+
+Ref: TrackedPositionOwnership.(tradingAccountId, environment) > TradingAccount.(id, environment) [delete: Restrict]
+
+Ref: TrackedPositionOwnership.(candidateClaimId, tradingAccountId, securityId, candidateOrderIntentId) > EntryExposureClaim.(id, tradingAccountId, securityId, orderIntentId) [delete: Restrict]
+
+Ref: TrackedPositionOwnership.candidateOrderIntentId > ExternalSignalEntryExecutionObligation.orderIntentId [delete: Restrict]
+
+Ref: TrackedPositionOwnership.(trackedPositionId, quantityObservationVersion) > PositionQuantityObservation.(positionId, version) [delete: Restrict]
+
+Ref: TrackedPositionOwnershipTransition.(trackedPositionId, candidateOrderIntentId) > TrackedPositionOwnership.(trackedPositionId, candidateOrderIntentId) [delete: Restrict]

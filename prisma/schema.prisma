@@ -854,6 +854,8 @@ enum LiveWriteApprovalAction {
 }
 
 model TradingAccount {
+  @@unique([id, environment], map: "TradingAccount_ownership_environment_key")
+  positionOwnerships TrackedPositionOwnership[]
   id Int @id @default(autoincrement())
 
   // Identifies the person whose brokerage account this record represents.
@@ -1772,6 +1774,7 @@ model OrderIntent {
 }
 
 model ExternalSignalEntryExecutionObligation {
+  positionOwnerships TrackedPositionOwnership[]
   id                       Int      @id @default(autoincrement())
   orderIntentId            Int      @unique
   accountCycleId           Int      @unique
@@ -1951,6 +1954,8 @@ model BrokerOrder {
 }
 
 model EntryExposureClaim {
+  positionOwnerships TrackedPositionOwnership[]
+  @@unique([id, tradingAccountId, securityId, orderIntentId], map: "EntryExposureClaim_ownership_identity_key")
   id                Int       @id @default(autoincrement())
   tradingAccountId  Int
   securityId        Int
@@ -3124,6 +3129,7 @@ enum PositionLifecycleDecisionActorType {
 }
 
 model TrackedPosition {
+  ownerships TrackedPositionOwnership[]
   paperAssuranceHeads PaperAssuranceEpisodeHead[]
   paperAssuranceClosureEvidence PaperAssuranceFixtureClosureEvidence[]
   id               Int       @id @default(autoincrement())
@@ -4591,6 +4597,7 @@ model PositionQuantityDiagnostic {
 }
 
 model PositionQuantityObservation {
+  positionOwnerships TrackedPositionOwnership[]
   attemptId  String @db.Uuid
   positionId Int
   version    BigInt
@@ -4843,4 +4850,59 @@ model PaperAssuranceFixtureClosureTerminal {
   event PaperAssuranceEpisodeEvent @relation(fields: [accountId, positionId, securityId, openedAt, episodeEventVersion, eventKind], references: [accountId, positionId, securityId, openedAt, version, kind], onUpdate: Restrict, onDelete: Restrict, map: "PaperAssuranceFixtureClosureTerminal_event_fkey")
 
   @@id([accountId, positionId, securityId, openedAt])
+}
+
+// M2.1A.1: inert ownership evidence. Only pending/conflict transitions are admitted.
+enum TrackedPositionOwnershipState {
+  PENDING_MARKED_ORIGIN
+  VERIFIED_MARKED_ORIGIN
+  OWNERSHIP_CONFLICT
+  TERMINAL_WITH_EVIDENCE
+}
+
+model TrackedPositionOwnership {
+  trackedPositionId       Int @id
+  tradingAccountId        Int
+  securityId              Int
+  episodeOpenedAt         DateTime
+  broker                  String @default("alpaca")
+  environment             TradingAccountEnvironment @default(PAPER)
+  brokerAccountNumber     String?
+  brokerAccountUuid       String? @db.Uuid
+  providerAssetId         String? @db.Uuid
+  identityEvidence        Json
+  firstObservationId      String @unique @db.Uuid
+  firstObservedAt         DateTime @db.Timestamptz(6)
+  firstObservationEvidence Json
+  quantityObservationVersion BigInt?
+  candidateClaimId        Int
+  candidateOrderIntentId  Int
+  state                   TrackedPositionOwnershipState @default(PENDING_MARKED_ORIGIN)
+  version                 Int @default(1)
+  transitionEvidence      Json
+  recordedAt              DateTime @default(now()) @db.Timestamptz(6)
+
+  position TrackedPosition @relation(fields: [trackedPositionId, tradingAccountId, securityId, episodeOpenedAt, broker], references: [id, tradingAccountId, securityId, openedAt, broker], onDelete: Restrict, onUpdate: Restrict, map: "TrackedPositionOwnership_episode_fkey")
+  account TradingAccount @relation(fields: [tradingAccountId, environment], references: [id, environment], onDelete: Restrict, onUpdate: Restrict, map: "TrackedPositionOwnership_account_fkey")
+  candidateClaim EntryExposureClaim @relation(fields: [candidateClaimId, tradingAccountId, securityId, candidateOrderIntentId], references: [id, tradingAccountId, securityId, orderIntentId], onDelete: Restrict, onUpdate: Restrict, map: "TrackedPositionOwnership_claim_fkey")
+  candidateObligation ExternalSignalEntryExecutionObligation @relation(fields: [candidateOrderIntentId], references: [orderIntentId], onDelete: Restrict, onUpdate: Restrict, map: "TrackedPositionOwnership_obligation_fkey")
+  quantityObservation PositionQuantityObservation? @relation(fields: [trackedPositionId, quantityObservationVersion], references: [positionId, version], onDelete: Restrict, onUpdate: Restrict, map: "TrackedPositionOwnership_observation_fkey")
+  transitions TrackedPositionOwnershipTransition[]
+
+  @@unique([trackedPositionId, candidateOrderIntentId], map: "TrackedPositionOwnership_candidate_key")
+  @@index([candidateClaimId])
+  @@index([candidateOrderIntentId])
+}
+
+model TrackedPositionOwnershipTransition {
+  trackedPositionId Int
+  version Int
+  candidateOrderIntentId Int
+  priorState TrackedPositionOwnershipState?
+  nextState TrackedPositionOwnershipState
+  evidence Json
+  recordedAt DateTime @db.Timestamptz(6)
+  ownership TrackedPositionOwnership @relation(fields: [trackedPositionId, candidateOrderIntentId], references: [trackedPositionId, candidateOrderIntentId], onDelete: Restrict, onUpdate: Restrict, map: "TrackedPositionOwnershipTransition_owner_fkey")
+
+  @@id([trackedPositionId, version])
 }

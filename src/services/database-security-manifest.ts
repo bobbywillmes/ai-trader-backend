@@ -7,8 +7,8 @@ export type ManifestFunction = { language: string; volatility: string; kind: str
 export type ManifestTrigger = { function: string; enabled: string; timing: string; events: string; scope: string; when: string; columns: string; arguments: string; deferrable: boolean; initiallyDeferred: boolean; transitionTables: string };
 
 export const SECURITY_MANIFEST: { version: string; migration: string; functions: Record<string, ManifestFunction>; triggers: Record<string, ManifestTrigger> } = {
-  "version": "20261204160000_prospective_paper_assurance_foundation",
-  "migration": "20261204160000_prospective_paper_assurance_foundation",
+  "version": "20261218120000_durable_pending_position_ownership",
+  "migration": "20261218120000_durable_pending_position_ownership",
   "functions": {
     "assert_strategy_market_policy_prepared()": {
       "language": "plpgsql",
@@ -1569,6 +1569,36 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "result": "boolean",
       "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
       "bodySha256": "8605c39164f8440a81c59365dca0ead192905b431cce9ee7b56bb88361de5cd0"
+    },
+    "position_ownership_append_history()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "cea2fd9b43656c1ee5d2913e00b9421f1721bd34a4821607efa976d502eba3fc"
+    },
+    "position_ownership_guard()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "cb60693a5a61d59fc1c421b71a4eb049b16b9c0562a69d208330b7495f588f29"
+    },
+    "position_ownership_history_guard()": {
+      "language": "plpgsql",
+      "volatility": "v",
+      "kind": "f",
+      "securityDefiner": false,
+      "strict": false,
+      "result": "trigger",
+      "configuration": "[\"search_path=pg_catalog, public, pg_temp\"]",
+      "bodySha256": "5c7f227531eeeea0456fcf62cca91ba7dd22d3287d20f6b923814e341c05fa01"
     },
     "prevent_assignment_enrollment_transition_mutation()": {
       "language": "plpgsql",
@@ -4910,6 +4940,71 @@ export const SECURITY_MANIFEST: { version: string; migration: string; functions:
       "scope": "ROW",
       "when": "",
       "columns": "lifecycleAuthorityAtCreation",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "TrackedPositionOwnership/TrackedPositionOwnership_append": {
+      "function": "position_ownership_append_history()",
+      "enabled": "O",
+      "timing": "AFTER",
+      "events": "INSERT,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "TrackedPositionOwnership/TrackedPositionOwnership_guard": {
+      "function": "position_ownership_guard()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "TrackedPositionOwnership/TrackedPositionOwnership_truncate_guard": {
+      "function": "position_ownership_guard()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "TrackedPositionOwnershipTransition/TrackedPositionOwnershipTransition_guard": {
+      "function": "position_ownership_history_guard()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "INSERT,DELETE,UPDATE",
+      "scope": "ROW",
+      "when": "",
+      "columns": "",
+      "arguments": "",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "transitionTables": "/"
+    },
+    "TrackedPositionOwnershipTransition/TrackedPositionOwnershipTransition_truncate_guard": {
+      "function": "position_ownership_history_guard()",
+      "enabled": "O",
+      "timing": "BEFORE",
+      "events": "TRUNCATE",
+      "scope": "STATEMENT",
+      "when": "",
+      "columns": "",
       "arguments": "",
       "deferrable": false,
       "initiallyDeferred": false,

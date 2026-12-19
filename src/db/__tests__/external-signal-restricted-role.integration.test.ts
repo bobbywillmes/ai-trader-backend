@@ -82,6 +82,18 @@ const GUARDS = ['external_signal_exposure_claim_c2_guard()', 'external_signal_or
     }
   });
 
+  it('keeps pending ownership relations read-only for the restricted runtime', async () => {
+    for (const table of ['TrackedPositionOwnership', 'TrackedPositionOwnershipTransition']) {
+      expect((await app.query(`SELECT * FROM "${table}"`)).rowCount).toBe(0);
+      for (const sql of [
+        `INSERT INTO "${table}" DEFAULT VALUES`,
+        `UPDATE "${table}" SET version=1`,
+        `DELETE FROM "${table}"`,
+        `TRUNCATE "${table}"`,
+        `ALTER TABLE "${table}" DISABLE TRIGGER ALL`,
+      ]) await expect(app.query(sql)).rejects.toMatchObject({ code: '42501' });
+    }
+  });
   it('holds no administrative attribute, membership or table ownership', async () => {
     expect((await app.query(`SELECT rolsuper,rolcreaterole,rolcreatedb,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=current_user`)).rows[0])
       .toEqual({ rolsuper: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false, rolbypassrls: false });

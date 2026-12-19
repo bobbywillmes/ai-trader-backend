@@ -215,6 +215,17 @@ Be especially careful when editing:
 
 ## Trade Lifecycle Notes
 
+Phase 4A M2.1A.1 adds the inert, prospective PAPER
+`TrackedPositionOwnership` and append-only transition schema in migration 118.
+Only pending or conflict evidence can be written by the migration owner.
+The restricted runtime is read-only. Verification and terminal disposition
+remain database-denied until their separate evidence contract is accepted.
+Future writers must enter the reviewed catalog/exposure/marked-graph
+transaction before taking dependent position and exit-state locks, including
+pre-locking foreign-key targets. Do not activate an ownership-based exit gate
+or write authority until all affected writers and readers are integrated.
+See `docs/architecture/tradingview-pending-ownership-m211a1.md`.
+
 The Tiingo Phase 0/1 foundation adds additive market evidence and universe schema plus
 a disconnected REST client. Massive retains all runtime market-data authority until an
 explicit out-of-hours session cutover in a later phase. `Security.enabled` is trading

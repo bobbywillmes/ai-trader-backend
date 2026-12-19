@@ -80,3 +80,17 @@ BEGIN
     END LOOP;
 END;
 $b2_revoke$;
+
+-- M2.1A.1 ownership foundation: runtime may inspect evidence only.
+-- Conditional for rehearsal against migration 117 and earlier.
+DO $ownership_revoke$
+DECLARE relation_name text;
+BEGIN
+    FOREACH relation_name IN ARRAY ARRAY['TrackedPositionOwnership', 'TrackedPositionOwnershipTransition']
+    LOOP
+        IF to_regclass(format('public.%I', relation_name)) IS NOT NULL THEN
+            EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES ON TABLE public.%I FROM ai_trader_app, PUBLIC CASCADE', relation_name);
+        END IF;
+    END LOOP;
+END
+$ownership_revoke$;

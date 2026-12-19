@@ -1,0 +1,2 @@
+# Keep migration 118 byte-identical on every checkout.
+prisma/migrations/20261218120000_durable_pending_position_ownership/migration.sql text eol=lf
